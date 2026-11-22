@@ -270,8 +270,8 @@ export function SessionRowActions({
                   className="px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-900 outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
                   placeholder="0 = Materi Pertama"
                 />
-                <p className="text-[10px] text-slate-500 mt-0.5">
-                  0 = Materi Pertama. Gunakan ini untuk menyesuaikan kelas yang sudah berjalan jauh.
+                <p className="text-[10px] text-slate-500 mt-0.5 leading-relaxed">
+                  0 = Materi Pertama. Mengubah topik di sini akan otomatis menyelaraskan urutan topik untuk seluruh sesi berikutnya pada slot ini.
                 </p>
               </div>
               </div>

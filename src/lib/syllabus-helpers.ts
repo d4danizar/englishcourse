@@ -76,6 +76,70 @@ export function getTodayTopic(
 }
 
 /**
+ * Get the total number of topics for a given timeSlot (defaults to 40).
+ */
+export function getTotalTopicsForSlot(timeSlot: string, date?: string | Date | null): number {
+  const topic = getTodayTopic(timeSlot, 1, 0, date);
+  return topic?.totalTopics || 40;
+}
+
+/**
+ * Determine the 0-based topic index (0..totalTopics-1) of a previously scheduled session,
+ * supporting both the legacy week-based topicOffset convention and explicit per-session topicOffset.
+ */
+export function resolveSessionTopicIndex(session: {
+  timeSlot: string | null;
+  topicOffset?: number | null;
+  date?: Date | string | null;
+  title?: string | null;
+}): number {
+  const timeSlot = session.timeSlot || "08:00 - 09:30";
+  const totalTopics = getTotalTopicsForSlot(timeSlot, session.date);
+  const rawOffset = session.topicOffset ?? 0;
+
+  // Also check if session.title explicitly matches one of the topics in the module
+  const moduleTopic = getTodayTopic(timeSlot, 1, 0, session.date);
+  if (moduleTopic && session.title) {
+    const sessionNum = moduleTopic.sessionNumber;
+    const moduleData = SESSION_MODULE_MAP[sessionNum]?.data || [];
+    const matchedIdx = moduleData.findIndex(
+      (t) => t.toLowerCase() === session.title!.trim().toLowerCase()
+    );
+    if (matchedIdx !== -1) {
+      return matchedIdx;
+    }
+  }
+
+  // Legacy convention: if rawOffset is 0 (default from old bulkCreateSessions),
+  // its effective topic index was dayIndex (Mon=0, Tue=1, ..., Sat=5).
+  // For newly created sessions with week-aligned topicOffset, effective index is (rawOffset + dayIndex) % totalTopics.
+  const d = session.date ? new Date(session.date) : null;
+  const dayOfWeek = d ? d.getDay() : 1;
+  const dayIndex = dayOfWeek >= 1 && dayOfWeek <= 6 ? dayOfWeek - 1 : 0;
+
+  return (((rawOffset + dayIndex) % totalTopics) + totalTopics) % totalTopics;
+}
+
+/**
+ * Compute the week-base topicOffset to store on a session on `sessionDate`
+ * so that `getTodayTopic(timeSlot, 1, (topicOffset || 0) + dayIndex, sessionDate)`
+ * evaluates to exact 0-based `targetTopicIndex`.
+ */
+export function buildWeekAlignedTopicOffset(
+  targetTopicIndex: number,
+  sessionDate: Date | string,
+  totalTopics: number = 40
+): number {
+  const d = new Date(sessionDate);
+  const dayOfWeek = d.getDay();
+  const dayIndex = dayOfWeek >= 1 && dayOfWeek <= 6 ? dayOfWeek - 1 : 0;
+  // Ensure positive non-zero offset (or exact modulo equivalent) so legacy rawOffset===0 fallback doesn't misread it
+  const normalizedTarget = ((targetTopicIndex % totalTopics) + totalTopics) % totalTopics;
+  const baseOffset = (normalizedTarget - dayIndex + totalTopics) % totalTopics;
+  return baseOffset;
+}
+
+/**
  * Get session number from a timeSlot string.
  * Returns null if not a recognized slot.
  */
