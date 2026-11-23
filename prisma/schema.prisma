@@ -145,6 +145,27 @@ model Lead {
   branch           BranchLocation @default(KARTASURA)
   tshirtSize       String?
   discoverySource  String?
+
+  // 8-Step CS-to-CRM Follow-Up Engine Fields
+  programInterest  String?
+  initialPicId     String?
+  initialPicName   String?
+  currentPicId     String?
+  currentPicName   String?
+  fu1At            DateTime?
+  fu2At            DateTime?
+  fu3At            DateTime?
+  fu4At            DateTime?
+  fu5At            DateTime?
+  fu6At            DateTime?
+  fu7At            DateTime?
+  fu8At            DateTime?
+  handoverAt       DateTime?
+  leadTemperature  String?        @default("Cold")
+  revenueCategory  String?
+  nextFollowUpAt   DateTime?
+  nextFollowUpNote String?
+
   invoices         Invoice[]
   assignee         User?          @relation("UserLeads", fields: [assigneeId], references: [id])
   followUps        FollowUp[]

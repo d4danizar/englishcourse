@@ -44,7 +44,7 @@ export default async function AdminLayout({
         pendingCertCount={pendingCertCount}
       />
       {/* Main Content */}
-      <main className="flex-1 overflow-auto p-4 md:p-6 lg:p-8">
+      <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-4 md:p-6 lg:p-8">
         {children}
       </main>
     </div>
