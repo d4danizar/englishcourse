@@ -211,11 +211,11 @@ export default function CertificatesClient({
             </div>
 
             <div className="flex items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-100">
-              <span className="text-xs font-semibold text-slate-500 uppercase">Rata-rata Ujian</span>
+              <span className="text-xs font-semibold text-slate-500 uppercase">Rata-rata Evaluasi</span>
               <span className="text-lg font-bold text-slate-800">
                 {cert.examAverage !== null && cert.examAverage !== undefined
-                  ? cert.examAverage.toFixed(1)
-                  : "-"}
+                  ? `${cert.examAverage.toFixed(1)} / 5`
+                  : "Belum Dinilai"}
               </span>
             </div>
 

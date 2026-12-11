@@ -6,31 +6,30 @@ import path from "path";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import {
+  resolveCertificateRawScores,
+  convertToCertificateScale,
+} from "@/lib/certificate-scores";
 
-function formatScore(score: number) {
-  return Number.isInteger(score) ? score.toString() : score.toFixed(1).replace('.', ',');
-}
-
-function convertScore(tutorScore: number) {
-  if (tutorScore > 10) {
-    const score10 = Math.round((tutorScore / 10) * 10) / 10;
-    let grade = "E";
-    if (tutorScore >= 85) grade = "A";
-    else if (tutorScore >= 70) grade = "B";
-    else if (tutorScore >= 55) grade = "C";
-    else if (tutorScore >= 40) grade = "D";
-    return { score: score10, grade };
-  }
-  const roundedScore = Math.round(tutorScore);
-  switch (roundedScore) {
-    case 5: return { score: 9, grade: 'A' };
-    case 4: return { score: 7, grade: 'B' };
-    case 3: return { score: 5, grade: 'C' };
-    case 2: return { score: 3, grade: 'D' };
-    case 1: return { score: 1, grade: 'E' };
-    default: return { score: 0, grade: '-' };
-  }
-}
+const enrollmentUserInclude = {
+  attendances: {
+    where: { status: "PRESENT" as const },
+    include: {
+      session: {
+        select: { date: true },
+      },
+    },
+  },
+  StudentEvaluations: {
+    select: {
+      listeningScore: true,
+      speakingScore: true,
+      readingScore: true,
+      pronunciationScore: true,
+      vocabularyScore: true,
+    },
+  },
+};
 
 export async function GET(request: NextRequest) {
   try {
@@ -54,11 +53,7 @@ export async function GET(request: NextRequest) {
         enrollment: {
           include: {
             user: {
-              include: {
-                attendances: {
-                  where: { status: "PRESENT" },
-                },
-              },
+              include: enrollmentUserInclude,
             },
           },
         },
@@ -74,11 +69,7 @@ export async function GET(request: NextRequest) {
         orderBy: { createdAt: "desc" },
         include: {
           user: {
-            include: {
-              attendances: {
-                where: { status: "PRESENT" },
-              },
-            },
+            include: enrollmentUserInclude,
           },
         },
       });
@@ -92,21 +83,28 @@ export async function GET(request: NextRequest) {
       const count = (await prisma.certificate.count()) + 1;
       const certNumber = `KIS/${branchName}/${dateStr}/${count.toString().padStart(4, '0')}`;
 
+      const fallbackResolved = resolveCertificateRawScores({
+        legacyCertificateScore: approvedEnrollment.certificateScore,
+        descriptiveEvaluations: approvedEnrollment.user.StudentEvaluations,
+        attendances: approvedEnrollment.user.attendances,
+        enrollmentStartDate: approvedEnrollment.startDate,
+        enrollmentEndDate: approvedEnrollment.endDate,
+      });
+
       certificate = await prisma.certificate.create({
         data: {
           enrollmentId: approvedEnrollment.id,
           certificateNumber: certNumber,
-          finalScore: approvedEnrollment.certificateScore ?? 0,
+          fluencyScore: fallbackResolved.fluency,
+          pronunciationScore: fallbackResolved.pronunciation,
+          vocabularyScore: fallbackResolved.vocabulary,
+          finalScore: fallbackResolved.overallRaw ?? 0,
         },
         include: {
           enrollment: {
             include: {
               user: {
-                include: {
-                  attendances: {
-                    where: { status: "PRESENT" },
-                  },
-                },
+                include: enrollmentUserInclude,
               },
             },
           },
@@ -123,36 +121,21 @@ export async function GET(request: NextRequest) {
     }
 
     // =====================================================================
-    // 2. CALCULATE COMPONENT SCORES & GRADES
+    // 2. RESOLVE REAL EVALUATION SCORES & CONVERT PROPORTIONALLY
     // =====================================================================
-    let sumFluency = 0;
-    let sumPronunciation = 0;
-    let sumVocabulary = 0;
-    let validEvaluationCount = 0;
-
-    student.attendances.forEach((att) => {
-      const hasScores =
-        (att.fluency && att.fluency > 0) ||
-        (att.pronunciation && att.pronunciation > 0) ||
-        (att.vocabulary && att.vocabulary > 0);
-
-      if (hasScores) {
-        sumFluency += att.fluency || 0;
-        sumPronunciation += att.pronunciation || 0;
-        sumVocabulary += att.vocabulary || 0;
-        validEvaluationCount++;
-      }
+    const resolvedScores = resolveCertificateRawScores({
+      certificate: {
+        fluencyScore: certificate.fluencyScore,
+        pronunciationScore: certificate.pronunciationScore,
+        vocabularyScore: certificate.vocabularyScore,
+        finalScore: certificate.finalScore,
+      },
+      legacyCertificateScore: enrollment.certificateScore,
+      descriptiveEvaluations: student.StudentEvaluations,
+      attendances: student.attendances,
+      enrollmentStartDate: enrollment.startDate,
+      enrollmentEndDate: enrollment.endDate,
     });
-
-    const avgFluency =
-      certificate.fluencyScore ??
-      (validEvaluationCount > 0 ? sumFluency / validEvaluationCount : 0);
-    const avgPronunciation =
-      certificate.pronunciationScore ??
-      (validEvaluationCount > 0 ? sumPronunciation / validEvaluationCount : 0);
-    const avgVocab =
-      certificate.vocabularyScore ??
-      (validEvaluationCount > 0 ? sumVocabulary / validEvaluationCount : 0);
 
     // =====================================================================
     // 3. LOAD PDF TEMPLATE & FONTS
@@ -229,65 +212,43 @@ export async function GET(request: NextRequest) {
     const colScoreCenterX = 270;
     const scoreSize = 15;
 
-    const prog = rawProgramName.toUpperCase();
-    const isExamScale = prog.includes("EFK") || prog.includes("EFT");
+    const pronConverted = convertToCertificateScale(
+      resolvedScores.pronunciation,
+      rawProgramName
+    );
+    const vocabConverted = convertToCertificateScale(
+      resolvedScores.vocabulary,
+      rawProgramName
+    );
+    const fluencyConverted = convertToCertificateScale(
+      resolvedScores.fluency,
+      rawProgramName
+    );
+    const totalConverted = convertToCertificateScale(
+      resolvedScores.overallRaw,
+      rawProgramName
+    );
 
-    let pronDisplay: string;
-    let vocabDisplay: string;
-    let fluencyDisplay: string;
-    let totalDisplay: string;
-
-    if (isExamScale) {
-      const getExamGrade = (score: number) => {
-        if (score >= 90) return "A";
-        if (score >= 80) return "B";
-        if (score >= 70) return "C";
-        if (score >= 60) return "D";
-        return "E";
-      };
-
-      const pScore = Math.round(avgPronunciation || certificate.finalScore);
-      const vScore = Math.round(avgVocab || certificate.finalScore);
-      const fScore = Math.round(avgFluency || certificate.finalScore);
-      const totalVal = certificate.finalScore > 0 ? Math.round(certificate.finalScore) : Math.round((pScore + vScore + fScore) / 3);
-
-      pronDisplay = `${formatScore(pScore)} / ${getExamGrade(pScore)}`;
-      vocabDisplay = `${formatScore(vScore)} / ${getExamGrade(vScore)}`;
-      fluencyDisplay = `${formatScore(fScore)} / ${getExamGrade(fScore)}`;
-      totalDisplay = `${formatScore(totalVal)} / ${getExamGrade(totalVal)}`;
-    } else {
-      const pronScore = convertScore(avgPronunciation);
-      const vocabScore = convertScore(avgVocab);
-      const fluencyScore = convertScore(avgFluency);
-
-      const getGrade10 = (score: number) => {
-        if (score >= 8) return "A";
-        if (score >= 6) return "B";
-        if (score >= 4) return "C";
-        if (score > 0) return "D";
-        return "E";
-      };
-
-      const totalConverted =
-        certificate.finalScore && certificate.finalScore >= 1 && certificate.finalScore <= 5
-          ? convertScore(certificate.finalScore)
-          : {
-              score: Math.round((pronScore.score + vocabScore.score + fluencyScore.score) / 3),
-              grade: getGrade10(Math.round((pronScore.score + vocabScore.score + fluencyScore.score) / 3)),
-            };
-
-      pronDisplay = `${formatScore(pronScore.score)} / ${pronScore.grade}`;
-      vocabDisplay = `${formatScore(vocabScore.score)} / ${vocabScore.grade}`;
-      fluencyDisplay = `${formatScore(fluencyScore.score)} / ${fluencyScore.grade}`;
-      totalDisplay = `${formatScore(totalConverted.score)} / ${totalConverted.grade}`;
-    }
+    const pronDisplay = pronConverted.display;
+    const vocabDisplay = vocabConverted.display;
+    const fluencyDisplay = fluencyConverted.display;
+    const totalDisplay = resolvedScores.hasAnyScore
+      ? totalConverted.display
+      : "Belum Dinilai";
 
     drawCenter(pronDisplay, colScoreCenterX, 400, scoreSize, font);
     drawCenter(vocabDisplay, colScoreCenterX, 362, scoreSize, font);
     drawCenter(fluencyDisplay, colScoreCenterX, 325, scoreSize, font);
 
     // Total Score (White text inside dark badge)
-    drawCenter(totalDisplay, colScoreCenterX, 287, scoreSize, font, rgb(1, 1, 1));
+    drawCenter(
+      totalDisplay,
+      colScoreCenterX,
+      287,
+      resolvedScores.hasAnyScore ? scoreSize : 12,
+      font,
+      rgb(1, 1, 1)
+    );
 
     // =====================================================================
     // 6. TANGGAL CETAK (ISSUED AT)

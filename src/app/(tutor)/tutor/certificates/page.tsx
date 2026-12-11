@@ -3,6 +3,7 @@ import { authOptions } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import CertificatesClient from "./CertificatesClient";
+import { aggregateStudentEvaluations } from "@/lib/certificate-scores";
 
 const ALLOWED_ROLES = ["HEAD_TUTOR", "SUPER_ADMIN", "MANAGER", "CS"];
 
@@ -45,6 +46,9 @@ export default async function CertificateVerificationPage() {
               fluency: true,
               pronunciation: true,
               vocabulary: true,
+              session: {
+                select: { date: true },
+              },
             },
           },
         },
@@ -54,57 +58,30 @@ export default async function CertificateVerificationPage() {
   });
 
   const pendingCertificates = rawPending.map((cert) => {
-    const evals = cert.user.StudentEvaluations || [];
-    const atts = cert.user.attendances || [];
+    const roundHalf = (val: number | null) =>
+      val !== null ? Math.round(val * 2) / 2 : null;
 
-    const roundHalf = (val: number) => Math.round(val * 2) / 2;
+    const agg = aggregateStudentEvaluations({
+      descriptiveEvaluations: cert.user.StudentEvaluations || [],
+      attendances: cert.user.attendances || [],
+      enrollmentStartDate: cert.startDate,
+      enrollmentEndDate: cert.endDate,
+    });
 
-    // 1. Check DescriptiveEvaluations (raw 1-5 scale across 5 skills)
-    let evalAvg: number | null = null;
-    if (evals.length > 0) {
-      let totalPoints = 0;
-      let countParams = 0;
-      evals.forEach((e) => {
-        const scores = [
-          e.listeningScore,
-          e.speakingScore,
-          e.readingScore,
-          e.pronunciationScore,
-          e.vocabularyScore,
-        ].filter((s): s is number => typeof s === "number" && s > 0);
-        totalPoints += scores.reduce((a, b) => a + b, 0);
-        countParams += scores.length;
-      });
-      if (countParams > 0) {
-        evalAvg = roundHalf(totalPoints / countParams);
-      }
-    }
+    // Prefer Weekly DescriptiveEvaluation rubric scores, falling back to Session Attendance scores
+    const suggestedFluency = roundHalf(agg.evalFluency ?? agg.attFluency);
+    const suggestedPronunciation = roundHalf(agg.evalPronunciation ?? agg.attPronunciation);
+    const suggestedVocabulary = roundHalf(agg.evalVocabulary ?? agg.attVocabulary);
 
-    // 2. Check Weekly/Session Attendance evaluations (raw 1-5 scale: fluency, pronunciation, vocabulary)
-    let attAvg: number | null = null;
-    let avgFluency: number | null = null;
-    let avgPronunciation: number | null = null;
-    let avgVocabulary: number | null = null;
-
-    const scoredAtts = atts.filter(
-      (a) =>
-        (a.fluency && a.fluency > 0) ||
-        (a.pronunciation && a.pronunciation > 0) ||
-        (a.vocabulary && a.vocabulary > 0)
+    const attComponents = [agg.attFluency, agg.attPronunciation, agg.attVocabulary].filter(
+      (v): v is number => v !== null
     );
+    const attAvg =
+      attComponents.length > 0
+        ? attComponents.reduce((a, b) => a + b, 0) / attComponents.length
+        : null;
 
-    if (scoredAtts.length > 0) {
-      const fSum = scoredAtts.reduce((sum, a) => sum + (a.fluency || 0), 0);
-      const pSum = scoredAtts.reduce((sum, a) => sum + (a.pronunciation || 0), 0);
-      const vSum = scoredAtts.reduce((sum, a) => sum + (a.vocabulary || 0), 0);
-
-      avgFluency = roundHalf(fSum / scoredAtts.length);
-      avgPronunciation = roundHalf(pSum / scoredAtts.length);
-      avgVocabulary = roundHalf(vSum / scoredAtts.length);
-      attAvg = roundHalf((avgFluency + avgPronunciation + avgVocabulary) / 3);
-    }
-
-    const examAverage = evalAvg ?? attAvg;
+    const examAverage = roundHalf(agg.evalOverallAll5 ?? attAvg);
 
     return {
       id: cert.id,
@@ -112,9 +89,9 @@ export default async function CertificateVerificationPage() {
       finalVideoLink: cert.finalVideoLink,
       examAverage,
       suggestedScores: {
-        fluency: avgFluency,
-        pronunciation: avgPronunciation,
-        vocabulary: avgVocabulary,
+        fluency: suggestedFluency,
+        pronunciation: suggestedPronunciation,
+        vocabulary: suggestedVocabulary,
       },
       user: {
         name: cert.user.name,

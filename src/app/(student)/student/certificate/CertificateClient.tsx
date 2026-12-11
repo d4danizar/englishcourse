@@ -12,11 +12,12 @@ type CertificateData = {
     endDate: Date | null;
   };
   scores: {
-    fluency: number;
-    pronunciation: number;
-    vocabulary: number;
-    overall: number;
+    fluency: number | null;
+    pronunciation: number | null;
+    vocabulary: number | null;
+    overall: number | null;
     predicate: string;
+    hasAnyScore?: boolean;
   };
   isEligible: boolean;
 };
@@ -99,17 +100,41 @@ export function CertificateClient({ data }: { data: CertificateData }) {
               <div className="flex-[3] bg-slate-50/80 border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col justify-center gap-3">
                 <div className="flex justify-between items-center text-slate-700">
                   <span className="font-semibold text-xs uppercase tracking-widest text-slate-500">Fluency</span>
-                  <span className="font-bold text-base">{scores.fluency.toFixed(1)} <span className="text-[10px] text-slate-400 font-normal">/ 5</span></span>
+                  <span className="font-bold text-base">
+                    {scores.fluency !== null ? (
+                      <>
+                        {scores.fluency.toFixed(1)} <span className="text-[10px] text-slate-400 font-normal">/ 5</span>
+                      </>
+                    ) : (
+                      <span className="text-slate-400">-</span>
+                    )}
+                  </span>
                 </div>
                 <div className="w-full h-px bg-slate-200/60" />
                 <div className="flex justify-between items-center text-slate-700">
                   <span className="font-semibold text-xs uppercase tracking-widest text-slate-500">Pronunciation</span>
-                  <span className="font-bold text-base">{scores.pronunciation.toFixed(1)} <span className="text-[10px] text-slate-400 font-normal">/ 5</span></span>
+                  <span className="font-bold text-base">
+                    {scores.pronunciation !== null ? (
+                      <>
+                        {scores.pronunciation.toFixed(1)} <span className="text-[10px] text-slate-400 font-normal">/ 5</span>
+                      </>
+                    ) : (
+                      <span className="text-slate-400">-</span>
+                    )}
+                  </span>
                 </div>
                 <div className="w-full h-px bg-slate-200/60" />
                 <div className="flex justify-between items-center text-slate-700">
                   <span className="font-semibold text-xs uppercase tracking-widest text-slate-500">Vocabulary</span>
-                  <span className="font-bold text-base">{scores.vocabulary.toFixed(1)} <span className="text-[10px] text-slate-400 font-normal">/ 5</span></span>
+                  <span className="font-bold text-base">
+                    {scores.vocabulary !== null ? (
+                      <>
+                        {scores.vocabulary.toFixed(1)} <span className="text-[10px] text-slate-400 font-normal">/ 5</span>
+                      </>
+                    ) : (
+                      <span className="text-slate-400">-</span>
+                    )}
+                  </span>
                 </div>
               </div>
 
@@ -119,7 +144,9 @@ export function CertificateClient({ data }: { data: CertificateData }) {
                 
                 <div className="text-center relative z-10">
                   <p className="text-xs uppercase tracking-widest text-indigo-500 font-sans font-bold mb-1">Overall</p>
-                  <p className="text-5xl text-indigo-700 font-black">{scores.overall.toFixed(1)}</p>
+                  <p className="text-4xl text-indigo-700 font-black">
+                    {scores.overall !== null ? scores.overall.toFixed(1) : "Belum Dinilai"}
+                  </p>
                 </div>
                 
                 <div className="w-px h-16 bg-indigo-200/60 relative z-10" />
@@ -131,6 +158,7 @@ export function CertificateClient({ data }: { data: CertificateData }) {
                     scores.predicate === 'B' ? 'bg-blue-100 text-blue-600 border-blue-200' :
                     scores.predicate === 'C' ? 'bg-amber-100 text-amber-600 border-amber-200' :
                     scores.predicate === 'D' ? 'bg-orange-100 text-orange-600 border-orange-200' :
+                    scores.predicate === '-' ? 'bg-slate-100 text-slate-500 border-slate-200' :
                     'bg-red-100 text-red-600 border-red-200'
                   }`}>
                     {scores.predicate}
