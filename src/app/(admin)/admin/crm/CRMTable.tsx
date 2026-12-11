@@ -10,16 +10,22 @@ import { id as idLocale } from "date-fns/locale";
 import { LeadInvoiceActions } from "./LeadInvoiceActions";
 
 type LeadWithInvoices = Lead & {
+  isRepeatOrder?: boolean;
   invoices: {
     id: string;
     invoiceNumber: string;
     programName: string;
+    programType?: string | null;
+    durationOption?: string | null;
+    manualDiscount?: number;
     amountDue: number;
     totalAmount?: number;
     paidAmount?: number;
     status: string;
     paymentProof: string | null;
+    paymentMethod?: string | null;
     studentData?: any;
+    cashflows?: { id: string }[];
   }[];
 };
 
@@ -273,6 +279,7 @@ export function CRMTable({
                         id: lead.id,
                         name: lead.name,
                         status: lead.status,
+                        isRepeatOrder: lead.isRepeatOrder,
                         invoices: lead.invoices,
                       }}
                     />

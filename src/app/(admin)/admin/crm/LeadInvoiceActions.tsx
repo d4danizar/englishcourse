@@ -2,12 +2,16 @@
 
 import { useState, useTransition } from "react";
 import { createInvoice, approvePayment, settlePaymentOnSite } from "../../../../lib/actions/invoice-actions";
+import { calculateFinalPrice, getProgramDurationConfig, REGISTRATION_FEE } from "@/lib/utils/pricing";
 import { ExternalLink, CheckCircle, Plus, Copy, X, Banknote, Link, Printer } from "lucide-react";
 
 type Invoice = {
   id: string;
   invoiceNumber: string;
   programName: string;
+  programType?: string | null;
+  durationOption?: string | null;
+  manualDiscount?: number;
   amountDue: number;
   totalAmount?: number;
   paidAmount?: number;
@@ -15,12 +19,14 @@ type Invoice = {
   paymentProof: string | null;
   paymentMethod?: string | null;
   studentData?: any;
+  cashflows?: { id: string }[];
 };
 
 type Lead = {
   id: string;
   name: string;
   status: string;
+  isRepeatOrder?: boolean;
   invoices: Invoice[];
 };
 
@@ -56,7 +62,47 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
   const [paymentChannel, setPaymentChannel] = useState<"TRANSFER" | "CASH">("TRANSFER");
   const [programName, setProgramName] = useState(PROGRAMS[0]);
   const [duration, setDuration] = useState("");
+  const [manualDiscountInput, setManualDiscountInput] = useState("");
   const [dpAmount, setDpAmount] = useState("");
+
+  // Dynamic duration & live calculation preview
+  const durationConfig = getProgramDurationConfig(programName);
+  const effectiveDuration = durationConfig.hasMultipleDurations
+    ? duration
+    : durationConfig.fixedDurationValue || "";
+  const isRepeatOrder = Boolean(lead.isRepeatOrder);
+  const canCalculatePrice = !durationConfig.hasMultipleDurations || Boolean(duration);
+  const normalPrice = canCalculatePrice
+    ? calculateFinalPrice({
+        programName,
+        duration: effectiveDuration,
+        isRepeatOrder,
+      }).totalAmount
+    : 0;
+
+  const parsedDiscount =
+    manualDiscountInput.trim() === ""
+      ? 0
+      : Math.round(Number(manualDiscountInput));
+  const isDiscountNegative = !Number.isFinite(parsedDiscount) || parsedDiscount < 0;
+  const isDiscountTooHigh = canCalculatePrice && normalPrice > 0 && parsedDiscount > normalPrice;
+  const safeDiscount = !isDiscountNegative && !isDiscountTooHigh ? parsedDiscount : 0;
+  const netTotal = Math.max(0, normalPrice - safeDiscount);
+
+  const parsedDpPreview =
+    paymentType === "DP" && dpAmount.trim() !== ""
+      ? Math.round(Number(dpAmount))
+      : 0;
+  const isDpExceedsNet =
+    paymentType === "DP" &&
+    canCalculatePrice &&
+    dpAmount.trim() !== "" &&
+    Number.isFinite(parsedDpPreview) &&
+    parsedDpPreview > netTotal;
+  const remainingDuePreview =
+    paymentType === "DP" ? Math.max(0, netTotal - (Number.isFinite(parsedDpPreview) ? parsedDpPreview : 0)) : 0;
+
+  const formatRp = (val: number) => `Rp ${Math.max(0, Math.round(val)).toLocaleString("id-ID")}`;
 
   // After creation
   const [newInvoiceUrl, setNewInvoiceUrl] = useState<string | null>(null);
@@ -89,17 +135,32 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
       setError("Pilih program.");
       return;
     }
-    const needsDuration = ["Fullday", "Asrama"].includes(programName) || programName.includes("Holiday");
-    if (needsDuration && !duration) {
+    if (durationConfig.hasMultipleDurations && !duration) {
       setError("Pilih durasi program.");
       return;
     }
-    
+    if (normalPrice <= 0) {
+      setError("Harga program tidak valid.");
+      return;
+    }
+    if (isDiscountNegative) {
+      setError("Potongan harga tidak boleh bernilai negatif.");
+      return;
+    }
+    if (isDiscountTooHigh) {
+      setError(`Potongan harga tidak boleh melebihi harga normal (${formatRp(normalPrice)}).`);
+      return;
+    }
+
     let parsedDp = 0;
     if (paymentType === "DP") {
-      parsedDp = parseFloat(dpAmount);
-      if (isNaN(parsedDp) || parsedDp <= 0) {
+      parsedDp = Math.round(Number(dpAmount));
+      if (!Number.isFinite(parsedDp) || parsedDp <= 0) {
         setError("Isi nominal DP dengan benar.");
+        return;
+      }
+      if (parsedDp > netTotal) {
+        setError(`Nominal DP tidak boleh melebihi total tagihan (${formatRp(netTotal)}).`);
         return;
       }
     }
@@ -107,13 +168,23 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
     setError(null);
 
     startTransition(async () => {
-      const res = await createInvoice(lead.id, programName, duration, paymentType, parsedDp, paymentChannel);
+      const res = await createInvoice(
+        lead.id,
+        programName,
+        effectiveDuration,
+        paymentType,
+        parsedDp,
+        paymentChannel,
+        safeDiscount
+      );
       if (res.error) {
         setError(res.error);
       } else if (res.invoiceNumber) {
         setNewInvoiceUrl(`${baseUrl}/pay/${res.invoiceNumber}`);
         setShowModal(false);
         setDpAmount("");
+        setManualDiscountInput("");
+        setDuration("");
       }
     });
   };
@@ -334,8 +405,8 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
 
       {/* ── Generate Link Modal ─────────────────────────────────────────── */}
       {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95 duration-200 my-auto">
             <div className="flex items-center justify-between p-5 border-b border-slate-100">
               <div>
                 <h2 className="text-base font-bold text-slate-900">
@@ -346,7 +417,10 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
                 </p>
               </div>
               <button
-                onClick={() => setShowModal(false)}
+                onClick={() => {
+                  setShowModal(false);
+                  setError(null);
+                }}
                 className="text-slate-400 hover:text-slate-700"
               >
                 <X className="w-5 h-5" />
@@ -354,7 +428,13 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
             </div>
 
             <form onSubmit={handleCreateInvoice}>
-              <div className="p-5 flex flex-col gap-4">
+              <div className="p-5 flex flex-col gap-4 max-h-[72vh] overflow-y-auto">
+                {error && (
+                  <p className="text-xs text-red-600 bg-red-50 border border-red-200 px-3 py-2 rounded-lg">
+                    {error}
+                  </p>
+                )}
+
                 {/* Payment type */}
                 <div className="flex flex-col gap-2">
                   <label className="text-xs font-bold text-slate-600 uppercase tracking-widest">
@@ -430,48 +510,89 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
                     onChange={(e) => {
                       setProgramName(e.target.value);
                       setDuration("");
+                      setError(null);
                     }}
                     className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:border-indigo-400 text-slate-800"
                   >
                     {PROGRAMS.map((p) => (
-                      <option key={p}>{p}</option>
+                      <option key={p} value={p}>{p}</option>
                     ))}
                   </select>
                 </div>
 
-                {/* Duration (Conditional) */}
-                {(["Fullday", "Asrama"].includes(programName) || programName.includes("Holiday")) && (
+                {/* Dynamic Duration Field */}
+                {durationConfig.hasMultipleDurations ? (
                   <div className="flex flex-col gap-1.5">
                     <label className="text-xs font-bold text-slate-600 uppercase tracking-widest">
                       Durasi
                     </label>
                     <select
                       value={duration}
-                      onChange={(e) => setDuration(e.target.value)}
+                      onChange={(e) => {
+                        setDuration(e.target.value);
+                        setError(null);
+                      }}
                       required
                       className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:border-indigo-400 text-slate-800"
                     >
                       <option value="">-- Pilih Durasi --</option>
-                      {(["Fullday", "Asrama"].includes(programName)) && (
-                        <>
-                          <option>1 Minggu</option>
-                          <option>2 Minggu</option>
-                          <option>3 Minggu</option>
-                          <option>1 Bulan</option>
-                          <option>2 Bulan</option>
-                        </>
-                      )}
-                      {programName.includes("Holiday") && (
-                        <>
-                          <option>1 Minggu</option>
-                          <option>2 Minggu</option>
-                          <option>3 Minggu</option>
-                          <option>4 Minggu</option>
-                        </>
-                      )}
+                      {durationConfig.options.map((opt) => {
+                        const optPrice = calculateFinalPrice({
+                          programName,
+                          duration: opt.value,
+                          isRepeatOrder,
+                        }).totalAmount;
+                        return (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label} ({formatRp(optPrice)})
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
+                ) : (
+                  <div className="flex items-center justify-between px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl">
+                    <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                      Durasi Program
+                    </span>
+                    <span className="text-xs font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-full">
+                      {durationConfig.fixedDurationLabel} (Tetap)
+                    </span>
+                  </div>
                 )}
+
+                {/* Manual Discount Input (Available for ALL programs) */}
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-xs font-bold text-slate-600 uppercase tracking-widest">
+                    Potongan Harga / Diskon (Rp){" "}
+                    <span className="text-slate-400 font-normal normal-case">(Opsional)</span>
+                  </label>
+                  <input
+                    type="number"
+                    value={manualDiscountInput}
+                    onChange={(e) => {
+                      setManualDiscountInput(e.target.value);
+                      setError(null);
+                    }}
+                    min="0"
+                    max={normalPrice > 0 ? normalPrice : undefined}
+                    step="1000"
+                    placeholder="0"
+                    className={`w-full p-2.5 bg-slate-50 border rounded-xl text-sm outline-none text-slate-800 ${
+                      isDiscountNegative || isDiscountTooHigh
+                        ? "border-red-400 focus:border-red-500 bg-red-50/30"
+                        : "border-slate-200 focus:border-indigo-400"
+                    }`}
+                  />
+                  {isDiscountNegative && (
+                    <p className="text-xs text-red-600">Potongan harga tidak boleh kurang dari 0.</p>
+                  )}
+                  {isDiscountTooHigh && (
+                    <p className="text-xs text-red-600">
+                      Potongan harga melebihi harga normal ({formatRp(normalPrice)}).
+                    </p>
+                  )}
+                </div>
 
                 {/* Amount (Conditional: DP only) */}
                 {paymentType === "DP" && (
@@ -482,21 +603,91 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
                     <input
                       type="number"
                       value={dpAmount}
-                      onChange={(e) => setDpAmount(e.target.value)}
+                      onChange={(e) => {
+                        setDpAmount(e.target.value);
+                        setError(null);
+                      }}
                       required
-                      min="0"
+                      min="1"
+                      max={netTotal > 0 ? netTotal : undefined}
                       step="any"
                       placeholder="Contoh: 150000"
-                      className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:border-indigo-400 text-slate-800"
+                      className={`w-full p-2.5 bg-slate-50 border rounded-xl text-sm outline-none text-slate-800 ${
+                        isDpExceedsNet
+                          ? "border-red-400 focus:border-red-500 bg-red-50/30"
+                          : "border-slate-200 focus:border-indigo-400"
+                      }`}
                     />
+                    {isDpExceedsNet && (
+                      <p className="text-xs text-red-600">
+                        Nominal DP tidak boleh melebihi Total Tagihan ({formatRp(netTotal)}).
+                      </p>
+                    )}
                   </div>
                 )}
+
+                {/* Live Calculation Summary Preview */}
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col gap-2 text-xs">
+                  <div className="flex items-center justify-between border-b border-slate-200/80 pb-1.5">
+                    <span className="font-bold text-slate-700 uppercase tracking-wider text-[11px]">
+                      Ringkasan Tagihan
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      {isRepeatOrder
+                        ? "Repeat Order (Bebas Biaya Daftar)"
+                        : `Termasuk Biaya Daftar ${formatRp(REGISTRATION_FEE)}`}
+                    </span>
+                  </div>
+
+                  {!canCalculatePrice ? (
+                    <p className="text-slate-400 italic py-1">
+                      Pilih durasi terlebih dahulu untuk melihat rincian harga.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="flex justify-between text-slate-600">
+                        <span>Harga Program</span>
+                        <span className="font-semibold text-slate-800">{formatRp(normalPrice)}</span>
+                      </div>
+
+                      {safeDiscount > 0 && (
+                        <div className="flex justify-between text-emerald-700">
+                          <span>Potongan Harga</span>
+                          <span className="font-bold">- {formatRp(safeDiscount)}</span>
+                        </div>
+                      )}
+
+                      <div className="flex justify-between pt-1.5 border-t border-slate-200 text-slate-900 font-bold text-sm">
+                        <span>Total Tagihan</span>
+                        <span className="text-indigo-700">{formatRp(netTotal)}</span>
+                      </div>
+
+                      {paymentType === "DP" && (
+                        <div className="flex flex-col gap-1 pt-1.5 border-t border-dashed border-slate-200">
+                          <div className="flex justify-between text-slate-600">
+                            <span>Pembayaran DP</span>
+                            <span className="font-semibold text-slate-800">
+                              {formatRp(Number.isFinite(parsedDpPreview) && parsedDpPreview > 0 ? parsedDpPreview : 0)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-orange-700 font-bold">
+                            <span>Sisa Pelunasan</span>
+                            <span>{formatRp(remainingDuePreview)}</span>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
               </div>
 
               <div className="p-5 border-t border-slate-100 flex justify-end gap-3">
                 <button
                   type="button"
-                  onClick={() => setShowModal(false)}
+                  onClick={() => {
+                    setShowModal(false);
+                    setError(null);
+                  }}
                   disabled={isPending}
                   className="px-4 py-2 text-sm font-semibold text-slate-600 hover:text-slate-900 disabled:opacity-50"
                 >
@@ -504,7 +695,13 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
                 </button>
                 <button
                   type="submit"
-                  disabled={isPending}
+                  disabled={
+                    isPending ||
+                    !canCalculatePrice ||
+                    isDiscountNegative ||
+                    isDiscountTooHigh ||
+                    isDpExceedsNet
+                  }
                   className="px-5 py-2 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-sm disabled:opacity-50"
                 >
                   {isPending ? "Membuat..." : "🔗 Buat & Dapatkan Link"}
@@ -559,7 +756,27 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
                   </div>
                   {/* Ekstra Data Pendaftaran */}
                   {Object.entries(verifyModalInv.studentData || {})
-                    .filter(([k, v]) => v && !['name', 'program', 'whatsapp', 'activeProgram', 'programBatch', 'durationOption', 'batchSchedule', 'startDate'].includes(k))
+                    .filter(
+                      ([k, v]) =>
+                        v &&
+                        ![
+                          "name",
+                          "program",
+                          "whatsapp",
+                          "activeProgram",
+                          "programBatch",
+                          "durationOption",
+                          "batchSchedule",
+                          "startDate",
+                          "lockedProgramType",
+                          "lockedDurationOption",
+                          "manualDiscount",
+                          "paymentChannel",
+                          "paymentType",
+                          "isRepeatOrder",
+                          "notes",
+                        ].includes(k)
+                    )
                     .map(([key, value]) => {
                       const labelMap: Record<string, string> = {
                         email: "Email",
@@ -593,32 +810,71 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
                 <h3 className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-3">
                   Informasi Tagihan
                 </h3>
-                <div className="grid grid-cols-2 gap-y-2 text-sm">
-                  <div className="text-slate-500">Total Harga Program</div>
-                  <div className="font-semibold text-slate-800">
-                    {new Intl.NumberFormat("id-ID", {
-                      style: "currency",
-                      currency: "IDR",
-                      maximumFractionDigits: 0,
-                    }).format(verifyModalInv.totalAmount || 0)}
-                  </div>
-                  {/* Kondisional DP atau Pelunasan */}
-                  {((verifyModalInv as any).cashflows?.length > 0) ? (
-                    <>
-                      <div className="text-slate-500">Nominal Pelunasan (Sisa Tagihan)</div>
-                      <div className="font-semibold text-indigo-700 text-lg">
-                        Rp {((verifyModalInv.totalAmount || 0) - (verifyModalInv.paidAmount || 0)).toLocaleString("id-ID")}
+                {(() => {
+                  const invNetTotal = verifyModalInv.totalAmount || 0;
+                  const invDiscount = verifyModalInv.manualDiscount || 0;
+                  const invGrossPrice = invNetTotal + invDiscount;
+                  const invPaid = verifyModalInv.paidAmount || 0;
+                  const invRemaining = Math.max(0, invNetTotal - invPaid);
+                  const isVerifyPelunasan = (verifyModalInv.cashflows?.length || 0) > 0;
+                  const isVerifyDp = invPaid > 0 && invPaid < invNetTotal;
+
+                  return (
+                    <div className="grid grid-cols-2 gap-y-2 text-sm">
+                      <div className="text-slate-500">Harga Program</div>
+                      <div className="font-semibold text-slate-800 text-right">
+                        {formatRp(invGrossPrice)}
                       </div>
-                    </>
-                  ) : (
-                    <>
-                      <div className="text-slate-500">Nominal DP Saat Ini</div>
-                      <div className="font-semibold text-indigo-700 text-lg">
-                        Rp {(verifyModalInv.paidAmount || 200000).toLocaleString("id-ID")}
+
+                      {invDiscount > 0 && (
+                        <>
+                          <div className="text-emerald-700">Potongan Harga</div>
+                          <div className="font-semibold text-emerald-700 text-right">
+                            - {formatRp(invDiscount)}
+                          </div>
+                        </>
+                      )}
+
+                      <div className="text-slate-600 font-semibold pt-1 border-t border-slate-200">
+                        Total Tagihan
                       </div>
-                    </>
-                  )}
-                </div>
+                      <div className="font-bold text-slate-900 text-right pt-1 border-t border-slate-200">
+                        {formatRp(invNetTotal)}
+                      </div>
+
+                      {isVerifyPelunasan ? (
+                        <>
+                          <div className="text-slate-500">Pembayaran DP</div>
+                          <div className="font-semibold text-slate-800 text-right">
+                            {formatRp(invPaid)}
+                          </div>
+                          <div className="text-slate-600 font-semibold">Sisa Pelunasan</div>
+                          <div className="font-bold text-indigo-700 text-lg text-right">
+                            {formatRp(invRemaining)}
+                          </div>
+                        </>
+                      ) : isVerifyDp ? (
+                        <>
+                          <div className="text-slate-600 font-semibold">Pembayaran DP</div>
+                          <div className="font-bold text-indigo-700 text-lg text-right">
+                            {formatRp(invPaid)}
+                          </div>
+                          <div className="text-orange-700 font-semibold">Sisa Pelunasan</div>
+                          <div className="font-bold text-orange-700 text-right">
+                            {formatRp(invRemaining)}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="text-slate-600 font-semibold">Nominal Pembayaran</div>
+                          <div className="font-bold text-indigo-700 text-lg text-right">
+                            {formatRp(invPaid)}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Bukti Transfer / Pembayaran Tunai */}

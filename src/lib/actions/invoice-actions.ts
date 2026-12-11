@@ -5,7 +5,7 @@ import { authOptions } from "../auth";
 import { prisma } from "../prisma";
 import { revalidatePath } from "next/cache";
 import bcrypt from "bcryptjs";
-import { calculateFinalPrice } from "../utils/pricing";
+import { calculateFinalPrice, getProgramDurationConfig } from "../utils/pricing";
 import { nextMonday, addWeeks, addMonths } from "date-fns";
 import { getBranchFilter } from "@/lib/actions/branch-actions";
 import { calculateEndDate } from "@/lib/offday-utils";
@@ -34,13 +34,30 @@ export async function createInvoice(
   duration: string,
   paymentType: "DP" | "FULL" = "DP",
   dpAmount: number = 0,
-  paymentChannel: "CASH" | "TRANSFER" = "TRANSFER"
+  paymentChannel: "CASH" | "TRANSFER" = "TRANSFER",
+  manualDiscount: number = 0
 ) {
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user) return { error: "Sesi tidak valid." };
     if (!STAFF_ALLOWED.includes(session.user.role as string)) {
       return { error: "Tidak memiliki hak akses." };
+    }
+
+    if (!programName) {
+      return { error: "Program wajib dipilih." };
+    }
+
+    const durationConfig = getProgramDurationConfig(programName);
+    let effectiveDuration = "";
+    if (durationConfig.hasMultipleDurations) {
+      const validValues = durationConfig.options.map((o) => o.value);
+      if (!duration || !validValues.includes(duration)) {
+        return { error: "Durasi program wajib dipilih." };
+      }
+      effectiveDuration = duration;
+    } else {
+      effectiveDuration = durationConfig.fixedDurationValue || "";
     }
 
     // Auto-generate invoice number: INV-YYYYMMDD-XXXX
@@ -63,20 +80,49 @@ export async function createInvoice(
     const isMembership = programName.toLowerCase().includes("membership");
     const isRepeatOrder = !!(existingUser && !isMembership);
 
-    const { totalAmount } = calculateFinalPrice({
+    const { totalAmount: normalTotal } = calculateFinalPrice({
       programName,
-      duration,
+      duration: effectiveDuration,
       isRepeatOrder,
     });
+
+    if (normalTotal <= 0) {
+      return { error: "Harga program tidak ditemukan. Periksa pilihan program dan durasi." };
+    }
 
     if (isRepeatOrder) {
       console.log(`[INFO] Repeat order detected for program "${programName}". Registration fee waived.`);
     }
 
+    // Validate manual discount: 0 <= discount <= normalTotal
+    const parsedDiscount = Math.round(Number(manualDiscount) || 0);
+    if (!Number.isFinite(parsedDiscount) || parsedDiscount < 0) {
+      return { error: "Nominal potongan harga tidak boleh kurang dari Rp 0." };
+    }
+    if (parsedDiscount > normalTotal) {
+      return { error: `Potongan harga tidak boleh melebihi harga normal (Rp ${normalTotal.toLocaleString("id-ID")}).` };
+    }
 
-    const paidAmount = paymentType === "FULL" ? totalAmount : dpAmount;
-    const finalProgramName = duration ? `${programName} — ${duration}` : programName;
-    const newAmountDue = totalAmount - paidAmount;
+    const netTotal = normalTotal - parsedDiscount;
+
+    // Validate DP amount: 0 < dpAmount <= netTotal
+    let paidAmount = netTotal;
+    if (paymentType === "DP") {
+      const parsedDp = Math.round(Number(dpAmount) || 0);
+      if (!Number.isFinite(parsedDp) || parsedDp <= 0) {
+        return { error: "Nominal DP harus lebih dari Rp 0." };
+      }
+      if (parsedDp > netTotal) {
+        return { error: `Nominal DP tidak boleh melebihi total tagihan (Rp ${netTotal.toLocaleString("id-ID")}).` };
+      }
+      paidAmount = parsedDp;
+    }
+
+    const finalProgramName =
+      durationConfig.hasMultipleDurations && effectiveDuration
+        ? `${programName} — ${effectiveDuration}`
+        : programName;
+    const newAmountDue = Math.max(0, netTotal - paidAmount);
 
     const branchFilter = await getBranchFilter();
 
@@ -85,12 +131,22 @@ export async function createInvoice(
         invoiceNumber,
         leadId,
         programName: finalProgramName,
+        programType: programName,
+        durationOption: effectiveDuration || null,
+        manualDiscount: parsedDiscount,
         amountDue: newAmountDue,
-        totalAmount,
+        totalAmount: netTotal,
         paidAmount,
         status: "PENDING",
         paymentMethod: sanitizePaymentMethod(paymentChannel),
-        studentData: { paymentChannel, paymentType },
+        studentData: {
+          paymentChannel,
+          paymentType,
+          isRepeatOrder,
+          lockedProgramType: programName,
+          lockedDurationOption: effectiveDuration || null,
+          manualDiscount: parsedDiscount,
+        },
         branch: branchFilter.branch,
       },
     });
@@ -112,6 +168,7 @@ export async function submitPaymentProof(
     whatsapp: string;
     school: string;
     program: string;
+    [key: string]: any;
   },
   proofString: string | null,
   paymentChannel: string = "TRANSFER"
@@ -119,6 +176,13 @@ export async function submitPaymentProof(
   try {
     if (!invoiceId || !studentData.email || !studentData.whatsapp) {
       return { error: "Data tidak lengkap. Pastikan semua field wajib diisi." };
+    }
+
+    const existingInvoice = await prisma.invoice.findUnique({
+      where: { id: invoiceId },
+    });
+    if (!existingInvoice) {
+      return { error: "Invoice tidak ditemukan." };
     }
 
     // Sanitize the payment channel — only "CASH" or "TRANSFER" allowed
@@ -129,19 +193,45 @@ export async function submitPaymentProof(
       return { error: "Bukti transfer wajib diunggah untuk pembayaran Transfer." };
     }
 
+    const existingStudentData = (existingInvoice.studentData as Record<string, any>) || {};
+    const lockedProgramType = existingInvoice.programType;
+    const lockedDurationOption = existingInvoice.durationOption;
+
+    // Enforce CS-locked program & duration on the server so client cannot tamper
+    const mergedStudentData: Record<string, any> = {
+      ...existingStudentData,
+      ...(studentData as any),
+      paymentChannel: sanitizedMethod,
+    };
+
+    let nextProgramName = studentData.program || existingInvoice.programName;
+    if (lockedProgramType) {
+      mergedStudentData.activeProgram = lockedProgramType;
+      if (lockedDurationOption) {
+        mergedStudentData.durationOption = lockedDurationOption;
+      }
+
+      if (lockedProgramType === "Regular") {
+        // Student still picks a session/time slot for Regular
+        nextProgramName = studentData.programBatch
+          ? `Regular — ${studentData.programBatch}`
+          : existingInvoice.programName;
+      } else {
+        // Keep CS-locked programName intact
+        nextProgramName = existingInvoice.programName;
+      }
+      mergedStudentData.program = nextProgramName;
+    }
+
     // Update invoice: save student data + proof, change status, and correctly record paymentMethod
     await prisma.invoice.update({
       where: { id: invoiceId },
       data: {
         status: "WAITING_CONFIRMATION",
-        studentData: {
-          ...(studentData as any),
-          paymentChannel: sanitizedMethod, // also store inside JSON for reference
-        },
+        studentData: mergedStudentData,
         paymentMethod: sanitizedMethod,       // ✅ Clean CASH or TRANSFER in the column
         paymentProof: sanitizedMethod === "TRANSFER" ? proofString : null, // ✅ null for cash, URL for transfer
-        // Update programName from what student selected, if it differs
-        programName: studentData.program || undefined,
+        programName: nextProgramName || undefined,
       },
     });
 
@@ -263,7 +353,7 @@ export async function approvePayment(invoiceId: string, paymentMethod: string = 
       const dataPayload = (invoice.studentData as any) || {};
 
       // A. Ambil string paling mentah dari segala sumber
-      const rawProgram = String(dataPayload.activeProgram || dataPayload.program || invoice.programName || "").toLowerCase();
+      const rawProgram = String(invoice.programType || dataPayload.activeProgram || dataPayload.program || invoice.programName || "").toLowerCase();
 
       let finalActiveProgram = "Unknown";
       let finalBatch = dataPayload.programBatch || dataPayload.session || null;
@@ -301,7 +391,7 @@ export async function approvePayment(invoiceId: string, paymentMethod: string = 
       }
 
       // D. Kalkulasi Durasi & End Date
-      const durationOption = dataPayload.durationOption || dataPayload.duration || null;
+      const durationOption = invoice.durationOption || dataPayload.durationOption || dataPayload.duration || null;
       const batchSchedule = dataPayload.batchSchedule || dataPayload.batch || null;
       const rawStartDate = dataPayload.startDate;
       const calculatedStartDate = rawStartDate ? new Date(rawStartDate) : new Date();

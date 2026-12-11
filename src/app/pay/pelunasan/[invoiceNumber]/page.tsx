@@ -76,16 +76,22 @@ export default async function PelunasanPage({
     );
   }
 
-  // Hitung sisa tagihan (casting ke any sementara jika tipe Prisma di editor masih stale)
-  const totalAmount = (invoice as any).totalAmount || 0;
-  const paidAmount = (invoice as any).paidAmount || 0;
-  const remainingDue = totalAmount - paidAmount;
+  // Hitung sisa tagihan
+  const totalAmount = invoice.totalAmount || 0;
+  const paidAmount = invoice.paidAmount || 0;
+  const manualDiscount = invoice.manualDiscount || 0;
+  const grossPrice = totalAmount + manualDiscount;
+  const remainingDue = Math.max(0, totalAmount - paidAmount);
 
-  const amountFormatted = new Intl.NumberFormat("id-ID", {
-    style: "currency",
-    currency: "IDR",
-    minimumFractionDigits: 0,
-  }).format(remainingDue);
+  const formatIDR = (val: number) =>
+    new Intl.NumberFormat("id-ID", {
+      style: "currency",
+      currency: "IDR",
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 0,
+    }).format(val);
+
+  const amountFormatted = formatIDR(remainingDue);
 
   return (
     <main className="min-h-screen bg-gradient-to-br from-indigo-50 via-white to-slate-50 py-10 px-4">
@@ -101,8 +107,8 @@ export default async function PelunasanPage({
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 text-center">
-          <span className="text-xs font-bold text-slate-400 uppercase tracking-widest block mb-4">
-            Total Sisa Tagihan
+          <span className="text-xs font-bold text-slate-400 uppercase tracking-widest block mb-2">
+            Sisa Pelunasan
           </span>
           <div className="text-4xl font-black text-indigo-700 mb-2">
             {amountFormatted}
@@ -112,6 +118,31 @@ export default async function PelunasanPage({
           </div>
           <div className="text-xs font-mono text-slate-400 mt-1">
             {invoice.invoiceNumber}
+          </div>
+
+          <div className="mt-5 pt-4 border-t border-slate-100 text-left text-xs flex flex-col gap-2">
+            <div className="flex justify-between text-slate-600">
+              <span>Harga Program</span>
+              <span className="font-semibold text-slate-800">{formatIDR(grossPrice)}</span>
+            </div>
+            {manualDiscount > 0 && (
+              <div className="flex justify-between text-emerald-700">
+                <span>Potongan Harga</span>
+                <span className="font-semibold">- {formatIDR(manualDiscount)}</span>
+              </div>
+            )}
+            <div className="flex justify-between text-slate-700 font-semibold pt-1 border-t border-slate-100">
+              <span>Total Tagihan</span>
+              <span>{formatIDR(totalAmount)}</span>
+            </div>
+            <div className="flex justify-between text-slate-600">
+              <span>Pembayaran DP</span>
+              <span className="font-semibold text-slate-800">- {formatIDR(paidAmount)}</span>
+            </div>
+            <div className="flex justify-between text-indigo-700 font-bold pt-1 border-t border-slate-100 text-sm">
+              <span>Sisa Pelunasan</span>
+              <span>{amountFormatted}</span>
+            </div>
           </div>
 
           <div className="mt-6 text-left">

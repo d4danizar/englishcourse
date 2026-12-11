@@ -25,6 +25,8 @@ export default async function PrintInvoicePage({ params }: { params: Promise<{ i
   const dpCashflow = invoice.cashflows?.find((c: any) => c.category === "DP");
   const dpPaidAmount = dpCashflow ? dpCashflow.amount : 0;
   const isPelunasan = invoice.status === "PAID" && dpPaidAmount > 0;
+  const manualDiscount = invoice.manualDiscount || 0;
+  const grossPrice = invoice.totalAmount + manualDiscount;
 
   const title = isDP ? "KUITANSI DOWN PAYMENT (DP)" : "KUITANSI LUNAS";
   const stampText = isDP ? "DP LUNAS" : "LUNAS";
@@ -195,35 +197,50 @@ export default async function PrintInvoicePage({ params }: { params: Promise<{ i
               )}
             </td>
             <td className="py-4 px-3 text-sm font-bold text-right text-slate-800">
-              Rp {(isPelunasan ? invoice.totalAmount : invoice.paidAmount).toLocaleString("id-ID")}
+              Rp {grossPrice.toLocaleString("id-ID")}
             </td>
           </tr>
+          {manualDiscount > 0 && (
+            <tr>
+              <td className="py-2.5 px-3 text-xs font-semibold text-emerald-700">
+                Potongan Harga
+              </td>
+              <td className="py-2.5 px-3 text-xs font-bold text-right text-emerald-700">
+                - Rp {manualDiscount.toLocaleString("id-ID")}
+              </td>
+            </tr>
+          )}
         </tbody>
       </table>
 
       <div className="flex justify-end pt-2 border-t-2 border-slate-200">
         <div className="w-1/2">
-          {/* Default Total Tagihan */}
-          {!isPelunasan && (
-            <div className="flex justify-between mb-2 text-slate-600 text-xs">
-              <span className="font-semibold">Total Tagihan:</span>
-              <span className="font-bold">Rp {invoice.totalAmount.toLocaleString("id-ID")}</span>
+          <div className="flex justify-between mb-1.5 text-slate-600 text-xs">
+            <span className="font-semibold">Harga Program:</span>
+            <span className="font-bold">Rp {grossPrice.toLocaleString("id-ID")}</span>
+          </div>
+
+          {manualDiscount > 0 && (
+            <div className="flex justify-between mb-1.5 text-emerald-700 text-xs">
+              <span className="font-semibold">Potongan Harga:</span>
+              <span className="font-bold">- Rp {manualDiscount.toLocaleString("id-ID")}</span>
             </div>
           )}
+
+          <div className="flex justify-between mb-2 pb-1.5 border-b border-slate-200 text-slate-700 text-xs">
+            <span className="font-semibold">Total Tagihan:</span>
+            <span className="font-bold">Rp {invoice.totalAmount.toLocaleString("id-ID")}</span>
+          </div>
 
           {/* Breakdown if this is Pelunasan with prior DP */}
           {isPelunasan && (
             <>
-              <div className="flex justify-between mb-2 text-slate-600 text-xs">
-                <span className="font-semibold">Total Biaya Program:</span>
-                <span className="font-bold">Rp {invoice.totalAmount.toLocaleString("id-ID")}</span>
-              </div>
               <div className="flex justify-between mb-2 pb-2 border-b border-slate-200 text-red-600 text-xs">
-                <span className="font-semibold">Telah Dibayar (DP):</span>
+                <span className="font-semibold">Pembayaran DP:</span>
                 <span className="font-bold">- Rp {dpPaidAmount.toLocaleString("id-ID")}</span>
               </div>
               <div className="flex justify-between mb-2 items-center pt-1">
-                <span className="font-bold text-slate-900 text-sm">Total Tagihan Pelunasan:</span>
+                <span className="font-bold text-slate-900 text-sm">Sisa Pelunasan (Lunas):</span>
                 <span className="font-black text-slate-900 text-lg">
                   Rp {(invoice.totalAmount - dpPaidAmount).toLocaleString("id-ID")}
                 </span>
@@ -233,7 +250,9 @@ export default async function PrintInvoicePage({ params }: { params: Promise<{ i
 
           {!isPelunasan && (
             <div className="flex justify-between mb-2 items-center">
-              <span className="font-bold text-slate-900 text-sm">Total Dibayar:</span>
+              <span className="font-bold text-slate-900 text-sm">
+                {isDP ? "Pembayaran DP:" : "Total Dibayar:"}
+              </span>
               <span className="font-black text-slate-900 text-lg">Rp {invoice.paidAmount.toLocaleString("id-ID")}</span>
             </div>
           )}

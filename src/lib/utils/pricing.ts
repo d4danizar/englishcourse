@@ -19,6 +19,102 @@
 export const REGISTRATION_FEE = 100000;  // Biaya pendaftaran — added for first-time students
 export const REFERRAL_DISCOUNT = 100000; // Potongan referral — applied to Membership only
 
+export interface ProgramDurationConfig {
+  hasMultipleDurations: boolean;
+  /** Display label for fixed-duration programs (e.g. "1 Bulan", "2 Bulan (8 Pertemuan)"). */
+  fixedDurationLabel?: string;
+  /** Stored duration value for fixed-duration programs. */
+  fixedDurationValue?: string;
+  /** Selectable duration options when hasMultipleDurations is true. */
+  options: { label: string; value: string }[];
+}
+
+/**
+ * Single source of truth for program duration options.
+ * Used by both Admin Invoice creation and Student Checkout locking.
+ */
+export function getProgramDurationConfig(program: string): ProgramDurationConfig {
+  switch (program) {
+    case "Fullday":
+    case "Asrama":
+      return {
+        hasMultipleDurations: true,
+        options: [
+          { label: "1 Minggu", value: "1 Minggu" },
+          { label: "2 Minggu", value: "2 Minggu" },
+          { label: "3 Minggu", value: "3 Minggu" },
+          { label: "1 Bulan", value: "1 Bulan" },
+          { label: "2 Bulan", value: "2 Bulan" },
+        ],
+      };
+
+    case "Holiday Kids - Fullday":
+    case "Holiday Teens - Fullday":
+    case "Holiday Kids - Camp":
+    case "Holiday Teens - Camp":
+      return {
+        hasMultipleDurations: true,
+        options: [
+          { label: "1 Minggu", value: "1 Minggu" },
+          { label: "2 Minggu", value: "2 Minggu" },
+          { label: "3 Minggu", value: "3 Minggu" },
+          { label: "4 Minggu", value: "4 Minggu" },
+        ],
+      };
+
+    case "Regular":
+      return {
+        hasMultipleDurations: false,
+        fixedDurationLabel: "1 Bulan (20 Pertemuan)",
+        fixedDurationValue: "1 Bulan",
+        options: [],
+      };
+
+    case "English on Saturday":
+      return {
+        hasMultipleDurations: false,
+        fixedDurationLabel: "2 Bulan (8 Pertemuan)",
+        fixedDurationValue: "2 Bulan",
+        options: [],
+      };
+
+    case "EFK":
+    case "EFT":
+      return {
+        hasMultipleDurations: false,
+        fixedDurationLabel: "6 Bulan",
+        fixedDurationValue: "6 Bulan",
+        options: [],
+      };
+
+    case "Kelas Private":
+    case "Private":
+      return {
+        hasMultipleDurations: false,
+        fixedDurationLabel: "1 Bulan (Paket Private)",
+        fixedDurationValue: "1 Bulan",
+        options: [],
+      };
+
+    case "TOEFL Prep":
+    case "TOEFL":
+      return {
+        hasMultipleDurations: false,
+        fixedDurationLabel: "1 Bulan",
+        fixedDurationValue: "1 Bulan",
+        options: [],
+      };
+
+    default:
+      return {
+        hasMultipleDurations: false,
+        fixedDurationLabel: "1 Bulan",
+        fixedDurationValue: "1 Bulan",
+        options: [],
+      };
+  }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // BASE PRICE TABLE
 // TODO: UPDATE NEW PRICES HERE

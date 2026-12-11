@@ -25,21 +25,25 @@ export default async function PaymentPage({
 
   if (!invoice) notFound();
 
-  // Cast to any temp to bypass stale TS cache on new schema fields
-  const totalAmount = (invoice as any).totalAmount || 0;
-  const paidAmount = (invoice as any).paidAmount || 0;
+  const totalAmount = invoice.totalAmount || 0;
+  const paidAmount = invoice.paidAmount || 0;
+  const manualDiscount = invoice.manualDiscount || 0;
+  const grossPrice = totalAmount + manualDiscount;
+  const isDP = paidAmount > 0 && paidAmount < totalAmount;
+  const remainingDue = Math.max(0, totalAmount - paidAmount);
 
-  const paidAmountFormatted = new Intl.NumberFormat("id-ID", {
-    style: "currency",
-    currency: "IDR",
-    maximumFractionDigits: 0,
-  }).format(paidAmount);
+  const formatIDR = (val: number) =>
+    new Intl.NumberFormat("id-ID", {
+      style: "currency",
+      currency: "IDR",
+      maximumFractionDigits: 0,
+    }).format(val);
 
-  const totalAmountFormatted = new Intl.NumberFormat("id-ID", {
-    style: "currency",
-    currency: "IDR",
-    maximumFractionDigits: 0,
-  }).format(totalAmount);
+  const grossPriceFormatted = formatIDR(grossPrice);
+  const manualDiscountFormatted = formatIDR(manualDiscount);
+  const totalAmountFormatted = formatIDR(totalAmount);
+  const paidAmountFormatted = formatIDR(paidAmount);
+  const remainingDueFormatted = formatIDR(remainingDue);
 
   // ── STATUS: PAID ─────────────────────────────────────────────────────────
   if (invoice.status === "PAID") {
@@ -126,13 +130,36 @@ export default async function PaymentPage({
             <span className="font-semibold text-slate-800">{invoice.lead.name}</span>
           </div>
           <div className="flex justify-between items-center py-3 border-t border-slate-100">
-            <span className="text-slate-600">Total Harga Program</span>
-            <span className="font-semibold text-slate-800">{totalAmountFormatted}</span>
+            <span className="text-slate-600">Harga Program</span>
+            <span className="font-semibold text-slate-800">{grossPriceFormatted}</span>
           </div>
+          {manualDiscount > 0 && (
+            <div className="flex justify-between items-center py-3 border-t border-slate-100 text-emerald-700">
+              <span>Potongan Harga</span>
+              <span className="font-semibold">- {manualDiscountFormatted}</span>
+            </div>
+          )}
           <div className="flex justify-between items-center py-3 border-t border-slate-100">
-            <span className="text-slate-600">Total Pembayaran Saat Ini</span>
-            <span className="text-2xl font-bold text-indigo-700">{paidAmountFormatted}</span>
+            <span className="text-slate-600 font-semibold">Total Tagihan</span>
+            <span className="font-bold text-slate-900">{totalAmountFormatted}</span>
           </div>
+          {isDP ? (
+            <>
+              <div className="flex justify-between items-center py-3 border-t border-slate-100">
+                <span className="text-slate-600 font-semibold">Pembayaran DP</span>
+                <span className="text-2xl font-bold text-indigo-700">{paidAmountFormatted}</span>
+              </div>
+              <div className="flex justify-between items-center py-3 border-t border-slate-100">
+                <span className="text-orange-700 font-medium">Sisa Pelunasan</span>
+                <span className="font-bold text-orange-700">{remainingDueFormatted}</span>
+              </div>
+            </>
+          ) : (
+            <div className="flex justify-between items-center py-3 border-t border-slate-100">
+              <span className="text-slate-600 font-semibold">Total Pembayaran Saat Ini</span>
+              <span className="text-2xl font-bold text-indigo-700">{paidAmountFormatted}</span>
+            </div>
+          )}
           <BankTransferInfo showRegistrationFeeNote={true} />
         </div>
 
@@ -140,6 +167,9 @@ export default async function PaymentPage({
         <CheckoutForm
           invoiceId={invoice.id}
           programName={invoice.programName}
+          lockedProgramType={invoice.programType || null}
+          lockedDurationOption={invoice.durationOption || null}
+          manualDiscount={manualDiscount}
           leadName={invoice.lead.name}
           leadWa={invoice.lead.whatsapp}
           paymentChannel={(invoice.studentData as any)?.paymentChannel || "TRANSFER"}

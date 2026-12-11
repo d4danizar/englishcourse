@@ -7,6 +7,8 @@ import { useState } from "react";
 import imageCompression from "browser-image-compression";
 import { supabaseBrowser } from "../../../lib/supabase-browser";
 import { submitPaymentProof } from "../../../lib/actions/invoice-actions";
+import { getProgramDurationConfig } from "@/lib/utils/pricing";
+import { Lock, Tag } from "lucide-react";
 
 // ── Zod Schema ────────────────────────────────────────────────────────────────
 const PROGRAMS = [
@@ -16,8 +18,25 @@ const PROGRAMS = [
   "English on Saturday",
   "EFK",
   "EFT",
+  "Kelas Private",
   "Private",
+  "TOEFL Prep",
   "TOEFL",
+  "Holiday Kids - Fullday",
+  "Holiday Kids - Camp",
+  "Holiday Teens - Fullday",
+  "Holiday Teens - Camp",
+] as const;
+
+const SELECTABLE_PROGRAMS = [
+  "Regular",
+  "Fullday",
+  "Asrama",
+  "English on Saturday",
+  "EFK",
+  "EFT",
+  "Kelas Private",
+  "TOEFL Prep",
   "Holiday Kids - Fullday",
   "Holiday Kids - Camp",
   "Holiday Teens - Fullday",
@@ -162,12 +181,18 @@ function FieldWrap({
 export function CheckoutForm({
   invoiceId,
   programName,
+  lockedProgramType = null,
+  lockedDurationOption = null,
+  manualDiscount = 0,
   leadName,
   leadWa,
   paymentChannel = "TRANSFER",
 }: {
   invoiceId: string;
   programName: string;
+  lockedProgramType?: string | null;
+  lockedDurationOption?: string | null;
+  manualDiscount?: number;
   leadName: string;
   leadWa: string;
   paymentChannel?: "TRANSFER" | "CASH";
@@ -183,6 +208,28 @@ export function CheckoutForm({
   const [alergi, setAlergi] = useState("");
   const [penyakit, setPenyakit] = useState("");
 
+  const isProgramLocked = Boolean(lockedProgramType);
+  const resolvedDefaultProgram = lockedProgramType
+    ? (lockedProgramType as FormValues["program"])
+    : (PROGRAMS as readonly string[]).includes(programName)
+      ? (programName as FormValues["program"])
+      : undefined;
+
+  const lockedDurationConfig = lockedProgramType
+    ? getProgramDurationConfig(lockedProgramType)
+    : null;
+  const isDurationLocked = Boolean(
+    isProgramLocked &&
+      lockedDurationConfig &&
+      (!lockedDurationConfig.hasMultipleDurations || Boolean(lockedDurationOption))
+  );
+  const resolvedDefaultDetail =
+    lockedProgramType &&
+    lockedProgramType !== "Regular" &&
+    lockedDurationOption
+      ? lockedDurationOption
+      : undefined;
+
   const {
     register,
     handleSubmit,
@@ -194,14 +241,15 @@ export function CheckoutForm({
     defaultValues: {
       fullName: leadName,
       phone: leadWa,
-      program: (PROGRAMS as readonly string[]).includes(programName)
-        ? (programName as FormValues["program"])
-        : undefined,
+      program: resolvedDefaultProgram,
+      programDetail: resolvedDefaultDetail,
     },
   });
 
-  const selectedProgram = useWatch({ control, name: "program" });
+  const watchedProgram = useWatch({ control, name: "program" });
+  const selectedProgram = isProgramLocked ? lockedProgramType! : watchedProgram;
   const isHolidayProgram = selectedProgram?.includes("Holiday") ?? false;
+  const activeDurationConfig = selectedProgram ? getProgramDurationConfig(selectedProgram) : null;
 
   const excludedPrograms = ["private", "toefl", "efk", "eft"];
   const isTshirtEligible = 
@@ -258,9 +306,20 @@ export function CheckoutForm({
       }
     }
 
-    const programFull = values.programDetail
-      ? `${values.program} — ${values.programDetail}`
-      : values.program;
+    const effectiveProgram = isProgramLocked ? lockedProgramType! : values.program;
+    const effectiveDetail =
+      isDurationLocked && effectiveProgram !== "Regular"
+        ? lockedDurationOption || activeDurationConfig?.fixedDurationValue || values.programDetail
+        : values.programDetail;
+
+    const programFull =
+      effectiveProgram === "Regular"
+        ? effectiveDetail
+          ? `${effectiveProgram} — ${effectiveDetail}`
+          : effectiveProgram
+        : activeDurationConfig?.hasMultipleDurations && effectiveDetail
+          ? `${effectiveProgram} — ${effectiveDetail}`
+          : effectiveProgram;
 
     const studentData: Record<string, string | undefined> = {
       name: values.fullName,
@@ -269,18 +328,18 @@ export function CheckoutForm({
       school: values.occupation,
       program: programFull,
       // Admin Sync Fields
-      activeProgram: values.program,
+      activeProgram: effectiveProgram,
       programBatch:
-        values.program === "Regular"
+        effectiveProgram === "Regular"
           ? values.programDetail
           : isHolidayProgram
-          ? gelombang || values.programDetail
+          ? gelombang || effectiveDetail
           : undefined,
       durationOption:
-        ["Fullday", "Asrama"].includes(values.program) || isHolidayProgram
-          ? values.programDetail
-          : undefined,
-      batchSchedule: ["EFK", "EFT"].includes(values.program) ? values.programDetail : undefined,
+        ["Fullday", "Asrama"].includes(effectiveProgram) || isHolidayProgram
+          ? effectiveDetail
+          : lockedDurationOption || activeDurationConfig?.fixedDurationValue || undefined,
+      batchSchedule: ["EFK", "EFT"].includes(effectiveProgram) ? values.programDetail : undefined,
       startDate: values.startDate,
       // Default Info
       gender: values.gender,
@@ -425,17 +484,30 @@ export function CheckoutForm({
       {/* ── 2. Pilihan Program ──────────────────────────────────────────── */}
       <section className="flex flex-col gap-4">
         <h2 className="text-sm font-bold text-slate-800 border-b border-slate-100 pb-2">
-          2. Pilihan Program
+          2. {isProgramLocked ? "Detail Program" : "Pilihan Program"}
         </h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <FieldWrap label="Program" required error={errors.program?.message}>
-            <select {...register("program")} className={inputCls}>
-              <option value="">-- Pilih program --</option>
-              {PROGRAMS.map((p) => <option key={p}>{p}</option>)}
-            </select>
-          </FieldWrap>
+          {isProgramLocked ? (
+            <FieldWrap label="Program" hint="Program sudah ditentukan sesuai tagihan invoice.">
+              <input type="hidden" {...register("program")} value={lockedProgramType!} />
+              <div className="w-full p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl text-sm font-bold text-indigo-900 flex items-center justify-between gap-2">
+                <span>{lockedProgramType}</span>
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider bg-white text-indigo-600 border border-indigo-200 px-2 py-0.5 rounded-full shrink-0">
+                  <Lock className="w-3 h-3" />
+                  Terkunci
+                </span>
+              </div>
+            </FieldWrap>
+          ) : (
+            <FieldWrap label="Program" required error={errors.program?.message}>
+              <select {...register("program")} className={inputCls}>
+                <option value="">-- Pilih program --</option>
+                {SELECTABLE_PROGRAMS.map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </FieldWrap>
+          )}
 
-          {/* Conditional: Regular → Sesi */}
+          {/* Conditional: Regular → Sesi (Always editable by student) */}
           {selectedProgram === "Regular" && (
             <FieldWrap label="Pilih Sesi" required error={errors.programDetail?.message}>
               <select {...register("programDetail")} className={inputCls}>
@@ -445,17 +517,46 @@ export function CheckoutForm({
             </FieldWrap>
           )}
 
-          {/* Conditional: Fullday / Asrama / Holiday → Durasi */}
+          {/* Conditional: Fullday / Asrama / Holiday → Durasi (Locked if pre-set by CS) */}
           {(selectedProgram === "Fullday" || selectedProgram === "Asrama" || selectedProgram?.includes("Holiday")) && (
-            <FieldWrap label="Durasi Program" required error={errors.programDetail?.message}>
-              <select {...register("programDetail")} className={inputCls}>
-                <option value="">-- Pilih durasi --</option>
-                {(selectedProgram?.includes("Holiday") ? HOLIDAY_DURATION_OPTIONS : DURATION_OPTIONS).map((d) => (
-                  <option key={d}>{d}</option>
-                ))}
-              </select>
-            </FieldWrap>
+            isDurationLocked && lockedDurationOption ? (
+              <FieldWrap label="Durasi Program" hint="Durasi sudah disesuaikan dengan tagihan invoice.">
+                <input type="hidden" {...register("programDetail")} value={lockedDurationOption} />
+                <div className="w-full p-3 bg-indigo-50/70 border border-indigo-200 rounded-xl text-sm font-bold text-indigo-900 flex items-center justify-between gap-2">
+                  <span>{lockedDurationOption}</span>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider bg-white text-indigo-600 border border-indigo-200 px-2 py-0.5 rounded-full shrink-0">
+                    <Lock className="w-3 h-3" />
+                    Terkunci
+                  </span>
+                </div>
+              </FieldWrap>
+            ) : (
+              <FieldWrap label="Durasi Program" required error={errors.programDetail?.message}>
+                <select {...register("programDetail")} className={inputCls}>
+                  <option value="">-- Pilih durasi --</option>
+                  {(selectedProgram?.includes("Holiday") ? HOLIDAY_DURATION_OPTIONS : DURATION_OPTIONS).map((d) => (
+                    <option key={d}>{d}</option>
+                  ))}
+                </select>
+              </FieldWrap>
+            )
           )}
+
+          {/* Read-only fixed duration badge for locked fixed-duration programs (non-Regular) */}
+          {isProgramLocked &&
+            selectedProgram !== "Regular" &&
+            activeDurationConfig &&
+            !activeDurationConfig.hasMultipleDurations && (
+              <FieldWrap label="Durasi Program">
+                <div className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-700 flex items-center justify-between gap-2">
+                  <span>{lockedDurationOption || activeDurationConfig.fixedDurationLabel}</span>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider bg-white text-slate-500 border border-slate-200 px-2 py-0.5 rounded-full shrink-0">
+                    <Lock className="w-3 h-3" />
+                    Tetap
+                  </span>
+                </div>
+              </FieldWrap>
+            )}
 
           <FieldWrap label="Rencana Tanggal Mulai (Senin)" required error={errors.startDate?.message} hint="Kelas dimulai hari Senin.">
             <input type="date" {...register("startDate")} className={inputCls} />
@@ -563,6 +664,16 @@ export function CheckoutForm({
           <p className="font-semibold">ℹ️ Informasi Biaya</p>
           <p className="mt-1">Semua program dikenakan <strong>Biaya Pendaftaran Rp100.000</strong> (sudah termasuk dalam total tagihan invoice).</p>
         </div>
+
+        {/* Guard Double Discount: if manualDiscount > 0, explicitly block/hide Kode Promo */}
+        {manualDiscount > 0 && (
+          <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-center gap-2.5">
+            <Tag className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>
+              <strong>Potongan harga sudah diterapkan pada tagihan ini.</strong> Kode promo tambahan tidak dapat digabungkan.
+            </span>
+          </div>
+        )}
       </section>
 
       {/* ── 3. Bukti Transfer / Konfirmasi Tunai ──────────────────────────── */}

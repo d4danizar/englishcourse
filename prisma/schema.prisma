@@ -216,22 +216,25 @@ model ProgressLog {
 }
 
 model Invoice {
-  id            String         @id @default(cuid())
-  invoiceNumber String         @unique
-  leadId        String
-  programName   String
-  amountDue     Float
-  status        InvoiceStatus  @default(PENDING)
-  paymentMethod String?
-  paymentProof  String?
-  studentData   Json?
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
-  paidAmount    Int            @default(0)
-  totalAmount   Int            @default(0)
-  branch        BranchLocation @default(KARTASURA)
-  cashflows     Cashflow[]
-  lead          Lead           @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  id             String         @id @default(cuid())
+  invoiceNumber  String         @unique
+  leadId         String
+  programName    String
+  programType    String?
+  durationOption String?
+  manualDiscount Int            @default(0)
+  amountDue      Float
+  status         InvoiceStatus  @default(PENDING)
+  paymentMethod  String?
+  paymentProof   String?
+  studentData    Json?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  paidAmount     Int            @default(0)
+  totalAmount    Int            @default(0)
+  branch         BranchLocation @default(KARTASURA)
+  cashflows      Cashflow[]
+  lead           Lead           @relation(fields: [leadId], references: [id], onDelete: Cascade)
 }
 
 model Cashflow {

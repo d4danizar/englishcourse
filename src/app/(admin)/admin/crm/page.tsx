@@ -65,11 +65,15 @@ export default async function CRMPage({
             id: true,
             invoiceNumber: true,
             programName: true,
+            programType: true,
+            durationOption: true,
+            manualDiscount: true,
             amountDue: true,
             totalAmount: true,
             paidAmount: true,
             status: true,
             paymentProof: true,
+            paymentMethod: true,
             studentData: true,
             cashflows: { select: { id: true } },
           },
@@ -81,12 +85,27 @@ export default async function CRMPage({
     })
   ]);
 
+  // Detect existing students (repeat order -> registration fee waived) so CS live preview matches server 100%
+  const leadPhones = leads.map((l) => l.whatsapp).filter(Boolean);
+  const existingStudents = leadPhones.length > 0
+    ? await prisma.user.findMany({
+        where: { phoneNumber: { in: leadPhones }, role: "STUDENT" },
+        select: { phoneNumber: true },
+      })
+    : [];
+  const existingPhoneSet = new Set(existingStudents.map((u) => u.phoneNumber));
+
+  const leadsWithRepeatFlag = leads.map((l) => ({
+    ...l,
+    isRepeatOrder: existingPhoneSet.has(l.whatsapp),
+  }));
+
   const totalPages = Math.ceil(totalCount / PAGE_SIZE) || 1;
 
   return (
     <div className="h-full animate-in fade-in duration-500 max-w-7xl mx-auto w-full flex flex-col">
       <CRMTable 
-        initialLeads={leads} 
+        initialLeads={leadsWithRepeatFlag} 
         currentFilter={statusStr || "ALL"} 
         currentPage={page} 
         totalPages={totalPages} 
