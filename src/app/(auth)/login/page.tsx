@@ -11,7 +11,7 @@ function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   
-  const [email, setEmail] = useState("");
+  const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>("");
@@ -28,12 +28,19 @@ function LoginForm() {
     try {
       const result = await signIn("credentials", {
         redirect: false,
-        email,
+        email: identifier.trim(),
         password,
       });
 
       if (result?.error) {
-        setError("Invalid email or password");
+        if (
+          result.error === "Invalid credentials" ||
+          result.error === "CredentialsSignin"
+        ) {
+          setError("Email / ID Login atau password salah.");
+        } else {
+          setError(result.error);
+        }
       } else {
         // NUCLEAR LOGIN: Force a complete browser refresh to ensure Next.js builds the layout using the NEW user's branch data
         window.location.href = callbackUrl;
@@ -75,18 +82,21 @@ function LoginForm() {
 
       <form onSubmit={handleSubmit} className="flex flex-col gap-5">
         <div>
-          <label className="block text-sm font-semibold text-gray-700 mb-1.5" htmlFor="email">
-            Email Address
+          <label className="block text-sm font-semibold text-gray-700 mb-1.5" htmlFor="identifier">
+            Email atau ID Login (No. WA)
           </label>
           <input 
-            id="email"
-            type="email" 
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            id="identifier"
+            type="text" 
+            value={identifier}
+            onChange={(e) => setIdentifier(e.target.value)}
             className="w-full border border-gray-300 rounded-lg p-3 text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all" 
-            placeholder="name@example.com" 
+            placeholder="email@contoh.com atau 0812xxx / 62812xxx-2" 
             required 
           />
+          <p className="text-xs text-gray-400 mt-1">
+            Siswa dapat login menggunakan ID Login (Nomor WA / WA-2) atau Email.
+          </p>
         </div>
         <div>
           <label className="block text-sm font-semibold text-gray-700 mb-1.5" htmlFor="password">

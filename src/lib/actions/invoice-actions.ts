@@ -9,6 +9,11 @@ import { calculateFinalPrice, getProgramDurationConfig } from "../utils/pricing"
 import { nextMonday, addWeeks, addMonths } from "date-fns";
 import { getBranchFilter } from "@/lib/actions/branch-actions";
 import { calculateEndDate } from "@/lib/offday-utils";
+import {
+  generateUniqueLoginId,
+  normalizeWaToBaseLoginId,
+  sanitizeDigits,
+} from "@/lib/login-id";
 
 const STAFF_ALLOWED = ["SUPER_ADMIN", "CS"];
 
@@ -35,7 +40,11 @@ export async function createInvoice(
   paymentType: "DP" | "FULL" = "DP",
   dpAmount: number = 0,
   paymentChannel: "CASH" | "TRANSFER" = "TRANSFER",
-  manualDiscount: number = 0
+  manualDiscount: number = 0,
+  options?: {
+    isRepeatOrder?: boolean;
+    targetUserId?: string | null;
+  }
 ) {
   try {
     const session = await getServerSession(authOptions);
@@ -73,12 +82,26 @@ export async function createInvoice(
 
     if (!lead) return { error: "Lead tidak ditemukan." };
 
-    const existingUser = await prisma.user.findFirst({
-      where: { phoneNumber: lead.whatsapp, role: "STUDENT" }
-    });
-
     const isMembership = programName.toLowerCase().includes("membership");
-    const isRepeatOrder = !!(existingUser && !isMembership);
+
+    // Explicit Repeat Order check (NEVER infer from phoneNumber alone so siblings still pay registration fee)
+    let isRepeatOrder = false;
+    let validatedTargetUserId: string | null = null;
+
+    if (options?.isRepeatOrder) {
+      if (!options.targetUserId) {
+        return { error: "Pilih siswa lama yang valid untuk Repeat Order." };
+      }
+      const targetUser = await prisma.user.findUnique({
+        where: { id: options.targetUserId },
+        select: { id: true, role: true },
+      });
+      if (!targetUser || targetUser.role !== "STUDENT") {
+        return { error: "Akun siswa lama untuk Repeat Order tidak ditemukan." };
+      }
+      validatedTargetUserId = targetUser.id;
+      isRepeatOrder = !isMembership;
+    }
 
     const { totalAmount: normalTotal } = calculateFinalPrice({
       programName,
@@ -91,7 +114,7 @@ export async function createInvoice(
     }
 
     if (isRepeatOrder) {
-      console.log(`[INFO] Repeat order detected for program "${programName}". Registration fee waived.`);
+      console.log(`[INFO] Explicit repeat order for User ${validatedTargetUserId} on "${programName}". Registration fee waived.`);
     }
 
     // Validate manual discount: 0 <= discount <= normalTotal
@@ -130,6 +153,7 @@ export async function createInvoice(
       data: {
         invoiceNumber,
         leadId,
+        userId: validatedTargetUserId,
         programName: finalProgramName,
         programType: programName,
         durationOption: effectiveDuration || null,
@@ -143,6 +167,7 @@ export async function createInvoice(
           paymentChannel,
           paymentType,
           isRepeatOrder,
+          targetUserId: validatedTargetUserId,
           lockedProgramType: programName,
           lockedDurationOption: effectiveDuration || null,
           manualDiscount: parsedDiscount,
@@ -256,7 +281,10 @@ export async function approvePayment(invoiceId: string, paymentMethod: string = 
 
     const invoice = await prisma.invoice.findUnique({
       where: { id: invoiceId },
-      include: { lead: true }
+      include: {
+        lead: true,
+        user: { select: { id: true, name: true, loginId: true } },
+      },
     });
     if (!invoice) return { error: "Invoice tidak ditemukan." };
 
@@ -270,9 +298,15 @@ export async function approvePayment(invoiceId: string, paymentMethod: string = 
       return { error: "Data siswa (email/WA) tidak ditemukan di invoice ini. Pastikan siswa sudah mengisi form." };
     }
 
-    const { name: parsedName = "Siswa Baru", email, whatsapp } = data;
-    const studentName = invoice.lead?.name || (invoice as any).user?.name || parsedName || "Siswa";
-    const passwordHash = await bcrypt.hash(whatsapp, 10);
+    const parsedName = typeof data.name === "string" ? data.name.trim() : "";
+    const email = String(data.email).trim().toLowerCase();
+    const rawWhatsapp = String(data.whatsapp).trim();
+    const cleanWa = normalizeWaToBaseLoginId(rawWhatsapp) || sanitizeDigits(rawWhatsapp) || rawWhatsapp;
+    const initialPassword = sanitizeDigits(rawWhatsapp) || rawWhatsapp;
+
+    // Prioritize the child's name entered on the checkout form over parent Lead.name
+    const studentName = parsedName || invoice.user?.name || invoice.lead?.name || "Siswa";
+    const passwordHash = await bcrypt.hash(initialPassword, 10);
 
     const cashflowCount = await prisma.cashflow.count({ where: { invoiceId: invoice.id } });
     const isPelunasanVerify = cashflowCount > 0 && invoice.paidAmount < invoice.totalAmount;
@@ -320,7 +354,10 @@ export async function approvePayment(invoiceId: string, paymentMethod: string = 
       }
     }
 
-    // Atomic transaction: 4 operations
+    // Track final loginId created/resolved inside transaction for portal credentials message
+    let resolvedLoginId = invoice.user?.loginId || cleanWa;
+
+    // Atomic transaction: Invoice update + Cashflow + User/Enrollment creation (anti-overwrite) + Lead update
     await prisma.$transaction(async (tx) => {
       // 1. Mark invoice as PAID / DP_PAID
       await tx.invoice.update({
@@ -436,78 +473,78 @@ export async function approvePayment(invoiceId: string, paymentMethod: string = 
       else if (finalDurationOption === "6_MONTHS") calculatedLeaveQuota = 12; // EFK / EFT
       else if (finalActiveProgram === "Regular") calculatedLeaveQuota = 3; // Fallback untuk Regular
 
-      // 3. SATPAM BACKEND: Pengecekan Duplikasi
-      const existingUser = await tx.user.findUnique({ where: { email } });
-      if (existingUser && !isPelunasanVerify) {
+      // 3 & 4. ANTI-OVERWRITE USER & ENROLLMENT HANDLING
+      const targetUserId = invoice.userId || studentDataObj.targetUserId || null;
+
+      if (isPelunasanVerify) {
+        // CASE A: Pelunasan verification — resolve existing student account (prefer invoice.userId)
+        let pelunasanUser = targetUserId
+          ? await tx.user.findUnique({ where: { id: targetUserId }, select: { id: true, loginId: true } })
+          : null;
+
+        if (!pelunasanUser) {
+          // Legacy fallback for pre-migration invoices without invoice.userId
+          pelunasanUser =
+            (await tx.user.findFirst({
+              where: {
+                email: { equals: email, mode: "insensitive" },
+                name: { equals: studentName, mode: "insensitive" },
+              },
+              select: { id: true, loginId: true },
+            })) ||
+            (await tx.user.findFirst({
+              where: { email: { equals: email, mode: "insensitive" } },
+              select: { id: true, loginId: true },
+            }));
+        }
+
+        if (pelunasanUser) {
+          resolvedLoginId = pelunasanUser.loginId;
+          await tx.invoice.update({
+            where: { id: invoiceId },
+            data: {
+              userId: pelunasanUser.id,
+              studentData: {
+                ...studentDataObj,
+                createdLoginId: pelunasanUser.loginId,
+              },
+            },
+          });
+        }
+      } else if (targetUserId) {
+        // CASE B: Explicit Repeat Order — attach new enrollment to the chosen existing student
+        const existingTarget = await tx.user.findUnique({
+          where: { id: targetUserId },
+          select: { id: true, loginId: true, name: true },
+        });
+
+        if (!existingTarget) {
+          throw new Error("Akun siswa target Repeat Order tidak ditemukan.");
+        }
+
         const duplicateCheck = await tx.enrollment.findFirst({
           where: {
-            userId: existingUser.id,
+            userId: existingTarget.id,
             programType: finalActiveProgram,
             startDate: calculatedStartDate,
-            status: "ACTIVE"
-          }
+            status: "ACTIVE",
+          },
         });
 
         if (duplicateCheck) {
-          // Try to get the name of the student being registered right now
-          const incomingName = studentName || "";
-          const existingName = existingUser.name || "";
-
-          // Check if names are significantly different (Sibling check)
-          const isSibling = incomingName && existingName && incomingName.trim().toLowerCase() !== existingName.trim().toLowerCase();
-
-          if (isSibling) {
-            console.log(`[INFO] Sibling detected for User ${existingUser.id}. Allowing duplicate enrollment for different student name: ${incomingName}`);
-            // DO NOT throw error. Let the enrollment proceed.
-          } else {
-            // True duplicate (Same phone, same name, same program)
-            console.log(`[WARNING] True duplication blocked for User ${existingUser.id} on program ${finalActiveProgram}`);
-            throw new Error("Pendaftaran untuk siswa, program, dan tanggal yang sama sudah terproses. Menolak duplikasi data.");
-          }
+          throw new Error("Pendaftaran untuk siswa, program, dan tanggal yang sama sudah terproses. Menolak duplikasi data.");
         }
-      }
 
-      // 4. UPSERT USER DATABASE
-      await tx.user.upsert({
-        where: { email },
-        update: {
-          name: studentName,
-          role: "STUDENT",
-          branch: invoice.branch,
-          ...(dataPayload.gender && { gender: dataPayload.gender }),
-          ...(dataPayload.birthPlace && { birthPlace: dataPayload.birthPlace }),
-          ...(dataPayload.birthDate && { birthDate: new Date(dataPayload.birthDate) }),
-          ...(dataPayload.occupation && { occupation: dataPayload.occupation }),
-          ...(dataPayload.discoverySource && { discoverySource: dataPayload.discoverySource }),
-          ...(dataPayload.address && { address: dataPayload.address }),
-          ...(!isPelunasanVerify && {
-            enrollments: {
-              create: {
-                programType: finalActiveProgram,
-                durationOption: finalDurationOption,
-                programBatch: finalBatch,
-                batchSchedule: batchSchedule,
-                startDate: calculatedStartDate,
-                endDate: calculatedEndDate,
-                leaveQuota: calculatedLeaveQuota,
-                tshirtSize: dataPayload.tshirtSize || null,
-              }
-            }
-          })
-        },
-        create: {
-          name: studentName,
-          email,
-          passwordHash,
-          phoneNumber: whatsapp,
-          role: "STUDENT",
-          branch: invoice.branch,
-          gender: dataPayload.gender || null,
-          birthPlace: dataPayload.birthPlace || null,
-          birthDate: dataPayload.birthDate ? new Date(dataPayload.birthDate) : null,
-          occupation: dataPayload.occupation || null,
-          discoverySource: dataPayload.discoverySource || null,
-          address: dataPayload.address || null,
+        await tx.user.update({
+          where: { id: existingTarget.id },
+          data: {
+            branch: invoice.branch,
+            ...(dataPayload.gender && { gender: dataPayload.gender }),
+            ...(dataPayload.birthPlace && { birthPlace: dataPayload.birthPlace }),
+            ...(dataPayload.birthDate && { birthDate: new Date(dataPayload.birthDate) }),
+            ...(dataPayload.occupation && { occupation: dataPayload.occupation }),
+            ...(dataPayload.discoverySource && { discoverySource: dataPayload.discoverySource }),
+            ...(dataPayload.address && { address: dataPayload.address }),
             enrollments: {
               create: {
                 programType: finalActiveProgram,
@@ -519,12 +556,97 @@ export async function approvePayment(invoiceId: string, paymentMethod: string = 
                 leaveQuota: calculatedLeaveQuota,
                 leaveUsed: 0,
                 tshirtSize: dataPayload.tshirtSize || null,
-              }
-            }
-        }
-      });
+              },
+            },
+          },
+        });
 
-      // 4. Mark the related Lead as CLOSED_WON and update tshirtSize
+        resolvedLoginId = existingTarget.loginId;
+        await tx.invoice.update({
+          where: { id: invoiceId },
+          data: {
+            userId: existingTarget.id,
+            studentData: {
+              ...studentDataObj,
+              createdLoginId: existingTarget.loginId,
+            },
+          },
+        });
+      } else {
+        // CASE C: New Student / Sibling — ALWAYS create a brand-new User with atomic unique loginId
+        // Duplicate check: block ONLY if same student name + same phoneNumber + same active program & startDate
+        const waCandidates = Array.from(new Set([cleanWa, initialPassword, rawWhatsapp].filter(Boolean)));
+        const duplicateSiblingCheck = await tx.enrollment.findFirst({
+          where: {
+            programType: finalActiveProgram,
+            startDate: calculatedStartDate,
+            status: "ACTIVE",
+            user: {
+              role: "STUDENT",
+              name: { equals: studentName, mode: "insensitive" },
+              phoneNumber: { in: waCandidates },
+            },
+          },
+          select: { id: true, userId: true },
+        });
+
+        if (duplicateSiblingCheck) {
+          console.log(`[WARNING] True duplication blocked for "${studentName}" (${cleanWa}) on ${finalActiveProgram}`);
+          throw new Error("Pendaftaran untuk siswa, program, dan tanggal yang sama sudah terproses. Menolak duplikasi data.");
+        }
+
+        const generatedLoginId = await generateUniqueLoginId(tx, {
+          role: "STUDENT",
+          phoneNumber: cleanWa,
+          email,
+        });
+
+        const createdUser = await tx.user.create({
+          data: {
+            name: studentName,
+            email,
+            loginId: generatedLoginId,
+            passwordHash,
+            phoneNumber: cleanWa,
+            role: "STUDENT",
+            branch: invoice.branch,
+            gender: dataPayload.gender || null,
+            birthPlace: dataPayload.birthPlace || null,
+            birthDate: dataPayload.birthDate ? new Date(dataPayload.birthDate) : null,
+            occupation: dataPayload.occupation || null,
+            discoverySource: dataPayload.discoverySource || null,
+            address: dataPayload.address || null,
+            enrollments: {
+              create: {
+                programType: finalActiveProgram,
+                durationOption: finalDurationOption,
+                programBatch: finalBatch,
+                batchSchedule: batchSchedule,
+                startDate: calculatedStartDate,
+                endDate: calculatedEndDate,
+                leaveQuota: calculatedLeaveQuota,
+                leaveUsed: 0,
+                tshirtSize: dataPayload.tshirtSize || null,
+              },
+            },
+          },
+          select: { id: true, loginId: true },
+        });
+
+        resolvedLoginId = createdUser.loginId;
+        await tx.invoice.update({
+          where: { id: invoiceId },
+          data: {
+            userId: createdUser.id,
+            studentData: {
+              ...studentDataObj,
+              createdLoginId: createdUser.loginId,
+            },
+          },
+        });
+      }
+
+      // 5. Mark the related Lead as CLOSED_WON and update tshirtSize
       if (invoice.leadId) {
         await tx.lead.update({
           where: { id: invoice.leadId },
@@ -551,13 +673,13 @@ export async function approvePayment(invoiceId: string, paymentMethod: string = 
         `Halo ${studentName}! 🎉 Pembayaran DP/Pelunasan untuk program *"${invoice.programName}"* sudah kami konfirmasi.\n\n` +
         `Berikut akun login portal siswa Anda:\n` +
         `🔗 *Portal*: ${loginUrl}\n` +
-        `📧 *Email*: ${email}\n` +
-        `🔑 *Password*: ${whatsapp}\n\n` +
+        `🆔 *ID Login*: ${resolvedLoginId}\n` +
+        `🔑 *Password*: ${initialPassword}\n\n` +
         `Mohon segera login dan ganti password Anda. Selamat belajar! 🙌`,
     };
-  } catch (err) {
+  } catch (err: any) {
     console.error("[approvePayment]", err);
-    return { error: "Terjadi kesalahan saat memverifikasi pembayaran. Silakan coba lagi." };
+    return { error: err?.message || "Terjadi kesalahan saat memverifikasi pembayaran. Silakan coba lagi." };
   }
 }
 
@@ -572,7 +694,10 @@ export async function settlePaymentOnSite(invoiceId: string, settlePaymentChanne
 
     const invoice = await prisma.invoice.findUnique({
       where: { id: invoiceId },
-      include: { lead: true }
+      include: {
+        lead: true,
+        user: { select: { name: true } },
+      },
     });
     if (!invoice) return { error: "Invoice tidak ditemukan." };
 
@@ -583,8 +708,8 @@ export async function settlePaymentOnSite(invoiceId: string, settlePaymentChanne
     const pelunasanAmount = invoice.totalAmount - invoice.paidAmount;
 
     const dataPayload = (invoice.studentData as any) || {};
-    const { name: parsedName = "Siswa Baru" } = dataPayload;
-    const studentName = invoice.lead?.name || (invoice as any).user?.name || parsedName || "Siswa";
+    const parsedName = typeof dataPayload.name === "string" ? dataPayload.name.trim() : "";
+    const studentName = parsedName || invoice.user?.name || invoice.lead?.name || "Siswa";
 
     const oldMethod = invoice.paymentMethod;
     // Sanitize the incoming payment channel — "Lunas On-Site" can be CASH or TRANSFER

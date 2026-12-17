@@ -34,6 +34,7 @@ type UserType = {
   id: string;
   name: string;
   email: string;
+  loginId?: string | null;
   phoneNumber: string | null;
   role: string;
   branch: string;
@@ -278,6 +279,8 @@ export function UsersClientView({
     const matchesSearch = 
       user.name.toLowerCase().includes(searchLower) || 
       user.email.toLowerCase().includes(searchLower) ||
+      user.loginId?.toLowerCase().includes(searchLower) ||
+      user.phoneNumber?.toLowerCase().includes(searchLower) ||
       user.activeProgram?.toLowerCase().includes(searchLower);
     return matchesTab && matchesSearch;
   });
@@ -310,6 +313,7 @@ export function UsersClientView({
 
         return {
           "Nama Lengkap": user.name || "-",
+          "ID Login": user.loginId || "-",
           "Nomor HP": user.phoneNumber || "-",
           "Email": user.email || "-",
           "Gender": user.gender || "-",
@@ -729,7 +733,7 @@ export function UsersClientView({
             </div>
             <input
               type="text"
-              placeholder="Search by name or email..."
+              placeholder="Cari nama, ID Login, WA, atau email..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="block w-full pl-9 pr-4 py-2 bg-white border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 outline-none transition-all placeholder:text-slate-400 font-medium text-slate-900 shadow-sm"
@@ -769,6 +773,11 @@ export function UsersClientView({
                         <div className="flex flex-col">
                           <span className="text-sm font-bold text-slate-900 group-hover:text-indigo-600 transition-colors">{user.name}</span>
                           <span className="text-xs font-medium text-slate-500">{user.email}</span>
+                          {user.loginId && (
+                            <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono text-[10px] font-bold w-fit">
+                              ID Login: {user.loginId}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </td>

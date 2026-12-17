@@ -49,6 +49,7 @@ export default async function AdminUsersPage() {
     id: user.id,
     name: user.name,
     email: user.email,
+    loginId: user.loginId,
     phoneNumber: user.phoneNumber,
     role: user.role,
     branch: user.branch,

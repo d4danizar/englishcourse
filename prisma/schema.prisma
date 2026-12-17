@@ -11,7 +11,8 @@ datasource db {
 model User {
   id                 String                  @id @default(cuid())
   name               String
-  email              String                  @unique
+  email              String
+  loginId            String                  @unique
   passwordHash       String
   role               Role                    @default(STUDENT)
   createdAt          DateTime                @default(now())
@@ -33,12 +34,16 @@ model User {
   StudentEvaluations DescriptiveEvaluation[] @relation("StudentEvaluations")
   TutorEvaluations   DescriptiveEvaluation[] @relation("TutorEvaluations")
   enrollments        Enrollment[]
+  invoices           Invoice[]
   leadsHandled       Lead[]                  @relation("UserLeads")
   Payment            Payment[]
   sessionsTaught     Session[]               @relation("SessionTutor")
   targets            StaffTarget[]
   classGroup         ClassGroup?             @relation(fields: [classGroupId], references: [id])
   assignedSessions   Session[]               @relation("SessionAssignments")
+
+  @@index([email])
+  @@index([phoneNumber])
 }
 
 model DescriptiveEvaluation {
@@ -219,6 +224,7 @@ model Invoice {
   id             String         @id @default(cuid())
   invoiceNumber  String         @unique
   leadId         String
+  userId         String?
   programName    String
   programType    String?
   durationOption String?
@@ -235,6 +241,9 @@ model Invoice {
   branch         BranchLocation @default(KARTASURA)
   cashflows      Cashflow[]
   lead           Lead           @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  user           User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
 }
 
 model Cashflow {

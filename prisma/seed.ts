@@ -11,33 +11,36 @@ async function main() {
 
   // 1. Create Users
   const admin = await prisma.user.upsert({
-    where: { email: 'admin@test.com' },
+    where: { loginId: 'admin@test.com' },
     update: {},
     create: {
       name: 'System Admin',
       email: 'admin@test.com',
+      loginId: 'admin@test.com',
       passwordHash: hashedPassword,
       role: Role.CS,
     },
   })
 
   const tutor = await prisma.user.upsert({
-    where: { email: 'tutor@test.com' },
+    where: { loginId: 'tutor@test.com' },
     update: {},
     create: {
       name: 'Tutor One',
       email: 'tutor@test.com',
+      loginId: 'tutor@test.com',
       passwordHash: hashedPassword,
       role: Role.TUTOR,
     },
   })
 
   const student = await prisma.user.upsert({
-    where: { email: 'student@test.com' },
+    where: { loginId: 'student@test.com' },
     update: {},
     create: {
       name: 'Student One',
       email: 'student@test.com',
+      loginId: 'student@test.com',
       passwordHash: hashedPassword,
       role: Role.STUDENT,
     },
@@ -49,11 +52,12 @@ async function main() {
     const program = programs[(i - 1) % 3] // Alternating: Regular, Fullday, Asrama
     const phone = `08${Math.floor(1000000000 + Math.random() * 9000000000).toString().slice(0, 10)}`
     await prisma.user.upsert({
-      where: { email: `student${i}@test.com` },
+      where: { loginId: `student${i}@test.com` },
       update: {},
       create: {
         name: `Student Convo ${i}`,
         email: `student${i}@test.com`,
+        loginId: `student${i}@test.com`,
         passwordHash: hashedPassword,
         role: Role.STUDENT,
         phoneNumber: phone,

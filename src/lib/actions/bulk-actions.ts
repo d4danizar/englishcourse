@@ -9,6 +9,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "../auth";
 import { revalidatePath } from "next/cache";
 import { calculateEndDate } from "@/lib/utils/date-helpers";
+import { generateUniqueLoginId, normalizeWaToBaseLoginId } from "@/lib/login-id";
 
 const ImportRowSchema = z.object({
   Name: z.string().min(1, "Name is required"),
@@ -153,15 +154,46 @@ export async function processBulkImport(rawData: any[]) {
 
     for (const payload of dbPayload) {
       try {
-        // Upsert User agar email duplikat tidak crash, ia hanya akan memperbarui info dasar
-        const savedUser = await prisma.user.upsert({
-          where: { email: payload.userProfile.email },
-          update: {
-            name: payload.userProfile.name,
-            phoneNumber: payload.userProfile.phoneNumber, // update WA yang terbaru jika berubah
+        const cleanEmail = String(payload.userProfile.email || "").trim().toLowerCase();
+        const normalizedPhone =
+          normalizeWaToBaseLoginId(payload.userProfile.phoneNumber) ||
+          payload.userProfile.phoneNumber;
+
+        // Match existing user by BOTH email AND name (so siblings sharing parent's email/WA get separate accounts)
+        const existingUser = await prisma.user.findFirst({
+          where: {
+            email: { equals: cleanEmail, mode: "insensitive" },
+            name: { equals: payload.userProfile.name.trim(), mode: "insensitive" },
           },
-          create: payload.userProfile
+          select: { id: true },
         });
+
+        let savedUser: { id: string };
+        if (existingUser) {
+          savedUser = await prisma.user.update({
+            where: { id: existingUser.id },
+            data: {
+              name: payload.userProfile.name,
+              phoneNumber: normalizedPhone,
+            },
+            select: { id: true },
+          });
+        } else {
+          const generatedLoginId = await generateUniqueLoginId(prisma, {
+            role: "STUDENT",
+            phoneNumber: normalizedPhone,
+            email: cleanEmail,
+          });
+          savedUser = await prisma.user.create({
+            data: {
+              ...payload.userProfile,
+              email: cleanEmail,
+              phoneNumber: normalizedPhone,
+              loginId: generatedLoginId,
+            },
+            select: { id: true },
+          });
+        }
 
         // Lalu buatkan set tiket masuk kelas (Enrollments) yang baru untuk user ini
         await prisma.enrollment.create({

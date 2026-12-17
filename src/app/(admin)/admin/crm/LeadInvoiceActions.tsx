@@ -8,6 +8,7 @@ import { ExternalLink, CheckCircle, Plus, Copy, X, Banknote, Link, Printer } fro
 type Invoice = {
   id: string;
   invoiceNumber: string;
+  userId?: string | null;
   programName: string;
   programType?: string | null;
   durationOption?: string | null;
@@ -20,13 +21,24 @@ type Invoice = {
   paymentMethod?: string | null;
   studentData?: any;
   cashflows?: { id: string }[];
+  user?: {
+    id: string;
+    name: string;
+    loginId: string;
+  } | null;
+};
+
+type ExistingStudentOption = {
+  id: string;
+  name: string;
+  loginId: string;
 };
 
 type Lead = {
   id: string;
   name: string;
   status: string;
-  isRepeatOrder?: boolean;
+  existingStudents?: ExistingStudentOption[];
   invoices: Invoice[];
 };
 
@@ -57,7 +69,12 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
   const [isPending, startTransition] = useTransition();
 
   // Modal: generate link
+  const existingStudents = lead.existingStudents || [];
+  const hasExistingStudents = existingStudents.length > 0;
+
   const [showModal, setShowModal] = useState(false);
+  const [registrationMode, setRegistrationMode] = useState<"NEW_STUDENT" | "REPEAT_ORDER">("NEW_STUDENT");
+  const [targetUserId, setTargetUserId] = useState<string>(existingStudents[0]?.id || "");
   const [paymentType, setPaymentType] = useState<"DP" | "FULL">("DP");
   const [paymentChannel, setPaymentChannel] = useState<"TRANSFER" | "CASH">("TRANSFER");
   const [programName, setProgramName] = useState(PROGRAMS[0]);
@@ -70,7 +87,7 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
   const effectiveDuration = durationConfig.hasMultipleDurations
     ? duration
     : durationConfig.fixedDurationValue || "";
-  const isRepeatOrder = Boolean(lead.isRepeatOrder);
+  const isRepeatOrder = hasExistingStudents && registrationMode === "REPEAT_ORDER";
   const canCalculatePrice = !durationConfig.hasMultipleDurations || Boolean(duration);
   const normalPrice = canCalculatePrice
     ? calculateFinalPrice({
@@ -114,13 +131,8 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
   const [approveMsg, setApproveMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const canCreateInvoice = 
-    ["NEGOTIATION", "CLOSED_WON"].includes(lead.status) &&
-    !lead.invoices.some((i) => ["DP_PAID", "PAID", "WAITING_CONFIRMATION"].includes(i.status));
-
-  const pendingInvoice = lead.invoices.find(
-    (i) => i.status === "WAITING_CONFIRMATION"
-  );
+  // Allow CS to create multiple invoices per Lead (e.g., 1 Parent WA -> 3 Holiday Siblings)
+  const canCreateInvoice = ["NEGOTIATION", "CLOSED_WON"].includes(lead.status);
   const baseUrl = typeof window !== "undefined" ? window.location.origin : "";
 
   const handleCopy = (text: string) => {
@@ -133,6 +145,10 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
     e.preventDefault();
     if (!programName) {
       setError("Pilih program.");
+      return;
+    }
+    if (isRepeatOrder && !targetUserId) {
+      setError("Pilih akun siswa lama untuk Repeat Order.");
       return;
     }
     if (durationConfig.hasMultipleDurations && !duration) {
@@ -175,7 +191,11 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
         paymentType,
         parsedDp,
         paymentChannel,
-        safeDiscount
+        safeDiscount,
+        {
+          isRepeatOrder,
+          targetUserId: isRepeatOrder ? targetUserId : null,
+        }
       );
       if (res.error) {
         setError(res.error);
@@ -185,6 +205,7 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
         setDpAmount("");
         setManualDiscountInput("");
         setDuration("");
+        setRegistrationMode("NEW_STUDENT");
       }
     });
   };
@@ -195,25 +216,24 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
       if (res.error) setError(res.error);
       else if (res.message) {
         setVerifyModalInv(null);
-        // Do not auto-popup message modal anymore
-        // setApproveMsg(res.message);
+        setIsCashConfirmed(false);
       }
     });
   };
 
   const handleShowPortalAccess = (inv: Invoice) => {
     const studentData = (inv.studentData as any) || {};
-    const studentName = lead.name || studentData.name || "Siswa";
-    const email = studentData.email || "-";
-    const whatsapp = studentData.whatsapp || "-";
+    const studentName = studentData.name || inv.user?.name || lead.name || "Siswa";
+    const loginId = inv.user?.loginId || studentData.createdLoginId || studentData.email || "-";
+    const rawWa = String(studentData.whatsapp || "").replace(/\D/g, "") || studentData.whatsapp || "-";
     const loginUrl = `${window.location.origin}/login`;
 
-    const msg = 
-      `Halo ${studentName}! 🎉 Pembayaran pelunasan untuk program *"${inv.programName}"* sudah terkonfirmasi.\n\n` +
+    const msg =
+      `Halo ${studentName}! 🎉 Pembayaran untuk program *"${inv.programName}"* sudah terkonfirmasi.\n\n` +
       `Berikut akun login portal siswa Anda:\n` +
       `🔗 *Portal*: ${loginUrl}\n` +
-      `📧 *Email*: ${email}\n` +
-      `🔑 *Password*: ${whatsapp}\n\n` +
+      `🆔 *ID Login*: ${loginId}\n` +
+      `🔑 *Password*: ${rawWa}\n\n` +
       `Mohon segera login dan ganti password Anda. Selamat belajar! 🙌`;
 
     setApproveMsg(msg);
@@ -274,13 +294,16 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
       {/* Existing invoices list */}
       {lead.invoices.map((inv) => {
         const badge = STATUS_BADGE[inv.status] ?? STATUS_BADGE.PENDING;
+        const childName = inv.studentData?.name || inv.user?.name || null;
+        const childLoginId = inv.user?.loginId || inv.studentData?.createdLoginId || null;
+
         return (
           <div key={inv.id} className="flex flex-col gap-1.5 p-2 bg-slate-50/50 rounded-xl border border-slate-100">
             <div className="flex items-center gap-2 text-xs">
-              <span className={`px-2 py-0.5 rounded-full font-bold ${badge.cls}`}>
+              <span className={`px-2 py-0.5 rounded-full font-bold whitespace-nowrap ${badge.cls}`}>
                 {badge.label}
               </span>
-              <span className="text-slate-500 font-mono flex-1">{inv.invoiceNumber}</span>
+              <span className="text-slate-500 font-mono flex-1 truncate">{inv.invoiceNumber}</span>
               <button
                 type="button"
                 onClick={(e) => {
@@ -305,7 +328,39 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
               )}
             </div>
 
-            {/* If DP_PAID, show pelunasan actions */}
+            {/* Child name, program & loginId subtitle for clear multi-sibling identification */}
+            <div className="flex flex-wrap items-center gap-1.5 pl-1 text-[11px] text-slate-600">
+              {childName && (
+                <span className="font-bold text-slate-800">{childName}</span>
+              )}
+              {childName && <span className="text-slate-300">•</span>}
+              <span className="text-slate-500 truncate max-w-[200px]">{inv.programName}</span>
+              {childLoginId && (
+                <span className="font-mono text-[10px] bg-indigo-50 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded">
+                  ID: {childLoginId}
+                </span>
+              )}
+            </div>
+
+            {/* Per-invoice Verify Payment button (supports multiple pending sibling invoices) */}
+            {inv.status === "WAITING_CONFIRMATION" && (
+              <div className="flex pl-1 mt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsCashConfirmed(false);
+                    setVerifyModalInv(inv);
+                  }}
+                  disabled={isPending}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded-lg transition-colors disabled:opacity-50"
+                >
+                  <CheckCircle className="w-3.5 h-3.5" />
+                  Verifikasi {childName ? `(${childName})` : "Pembayaran"}
+                </button>
+              </div>
+            )}
+
+            {/* If DP_PAID, show pelunasan + portal access actions */}
             {inv.status === "DP_PAID" && (
               <div className="flex flex-wrap gap-2 pl-1 mt-1">
                 {/* 💵 CASH: Admin received cash directly — hardwired to CASH */}
@@ -356,6 +411,19 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
                   <Copy className="w-3 h-3 text-indigo-500" />
                   Link Pelunasan
                 </button>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleShowPortalAccess(inv);
+                  }}
+                  className="flex items-center gap-1 px-2 py-1 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 rounded-md text-[10px] font-bold transition-colors"
+                >
+                  <Link className="w-3 h-3" />
+                  Akses Portal
+                </button>
               </div>
             )}
 
@@ -380,26 +448,23 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
         );
       })}
 
-      {/* Verify payment button */}
-      {pendingInvoice && (
-        <button
-          onClick={() => setVerifyModalInv(pendingInvoice)}
-          disabled={isPending}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition-colors disabled:opacity-50 w-fit"
-        >
-          <CheckCircle className="w-3.5 h-3.5" />
-          Verifikasi Pembayaran
-        </button>
-      )}
-
-      {/* Generate link button */}
+      {/* Generate link button (unlocked for multi-sibling / additional invoices) */}
       {canCreateInvoice && (
         <button
-          onClick={() => setShowModal(true)}
+          onClick={() => {
+            setRegistrationMode("NEW_STUDENT");
+            if (existingStudents.length > 0 && !targetUserId) {
+              setTargetUserId(existingStudents[0].id);
+            }
+            setError(null);
+            setShowModal(true);
+          }}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-lg border border-indigo-200 transition-colors w-fit"
         >
           <Plus className="w-3.5 h-3.5" />
-          Generate Link Pendaftaran
+          {lead.invoices.length > 0
+            ? "Tambah Link Pendaftaran (Siswa Lain)"
+            : "Generate Link Pendaftaran"}
         </button>
       )}
 
@@ -433,6 +498,88 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
                   <p className="text-xs text-red-600 bg-red-50 border border-red-200 px-3 py-2 rounded-lg">
                     {error}
                   </p>
+                )}
+
+                {/* Explicit Registration Mode when Parent WA already has existing student(s) */}
+                {hasExistingStudents && (
+                  <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 flex flex-col gap-2.5">
+                    <label className="text-xs font-bold text-amber-900 uppercase tracking-wider">
+                      Status Pendaftar (No. WA Terdaftar)
+                    </label>
+                    <div className="grid grid-cols-1 gap-2">
+                      <label
+                        className={`flex items-start gap-2.5 p-2.5 rounded-xl border-2 cursor-pointer transition-colors ${
+                          registrationMode === "NEW_STUDENT"
+                            ? "border-indigo-500 bg-white"
+                            : "border-amber-200/70 bg-white/60 hover:bg-white"
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          checked={registrationMode === "NEW_STUDENT"}
+                          onChange={() => setRegistrationMode("NEW_STUDENT")}
+                          className="mt-0.5 accent-indigo-600"
+                        />
+                        <div className="text-xs">
+                          <div className="font-bold text-slate-800">
+                            Siswa Baru / Kakak-Adik (Default)
+                          </div>
+                          <div className="text-slate-500">
+                            Kena biaya daftar Rp 100.000 &amp; buat akun baru (ID Login: WA-2, WA-3, dst.)
+                          </div>
+                        </div>
+                      </label>
+
+                      <label
+                        className={`flex items-start gap-2.5 p-2.5 rounded-xl border-2 cursor-pointer transition-colors ${
+                          registrationMode === "REPEAT_ORDER"
+                            ? "border-emerald-500 bg-white"
+                            : "border-amber-200/70 bg-white/60 hover:bg-white"
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          checked={registrationMode === "REPEAT_ORDER"}
+                          onChange={() => {
+                            setRegistrationMode("REPEAT_ORDER");
+                            if (!targetUserId && existingStudents[0]) {
+                              setTargetUserId(existingStudents[0].id);
+                            }
+                          }}
+                          className="mt-0.5 accent-emerald-600"
+                        />
+                        <div className="text-xs">
+                          <div className="font-bold text-slate-800">
+                            Repeat Order (Siswa Lama)
+                          </div>
+                          <div className="text-slate-500">
+                            Bebas biaya daftar — tambahkan program ke akun siswa lama
+                          </div>
+                        </div>
+                      </label>
+                    </div>
+
+                    {registrationMode === "REPEAT_ORDER" && (
+                      <div className="flex flex-col gap-1 pt-1">
+                        <label className="text-[11px] font-bold text-amber-900">
+                          Pilih Akun Siswa Lama:
+                        </label>
+                        <select
+                          value={targetUserId}
+                          onChange={(e) => setTargetUserId(e.target.value)}
+                          required
+                          className="w-full p-2 bg-white border border-amber-300 rounded-lg text-xs font-semibold text-slate-800 outline-none focus:border-emerald-500"
+                        >
+                          <option value="">-- Pilih Siswa --</option>
+                          {existingStudents.map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.name} (ID Login: {st.loginId})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {/* Payment type */}
@@ -774,6 +921,8 @@ export function LeadInvoiceActions({ lead }: { lead: Lead }) {
                           "paymentChannel",
                           "paymentType",
                           "isRepeatOrder",
+                          "targetUserId",
+                          "createdLoginId",
                           "notes",
                         ].includes(k)
                     )

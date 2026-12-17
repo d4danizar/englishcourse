@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { prisma } from "../../../../lib/prisma";
 import { CRMTable } from "./CRMTable";
 import { getBranchFilter } from "@/lib/actions/branch-actions";
+import { normalizeWaToBaseLoginId, sanitizeDigits } from "@/lib/login-id";
 
 export const metadata = {
   title: "CRM Leads | Admin",
@@ -64,6 +65,7 @@ export default async function CRMPage({
           select: {
             id: true,
             invoiceNumber: true,
+            userId: true,
             programName: true,
             programType: true,
             durationOption: true,
@@ -76,36 +78,82 @@ export default async function CRMPage({
             paymentMethod: true,
             studentData: true,
             cashflows: { select: { id: true } },
+            user: {
+              select: {
+                id: true,
+                name: true,
+                loginId: true,
+              },
+            },
           },
           orderBy: { createdAt: "desc" },
-          take: 5,
+          take: 10,
         },
       },
       orderBy: { createdAt: "desc" },
     })
   ]);
 
-  // Detect existing students (repeat order -> registration fee waived) so CS live preview matches server 100%
-  const leadPhones = leads.map((l) => l.whatsapp).filter(Boolean);
-  const existingStudents = leadPhones.length > 0
-    ? await prisma.user.findMany({
-        where: { phoneNumber: { in: leadPhones }, role: "STUDENT" },
-        select: { phoneNumber: true },
-      })
-    : [];
-  const existingPhoneSet = new Set(existingStudents.map((u) => u.phoneNumber));
+  // Build lookup of existing STUDENT accounts per phone number (handles 08xx / 628xx formats)
+  // so CS can explicitly pick Repeat Order (specific student) vs New Student / Sibling.
+  const phoneLookupCandidates = new Set<string>();
+  leads.forEach((l) => {
+    const raw = (l.whatsapp || "").trim();
+    const digits = sanitizeDigits(raw);
+    const norm62 = normalizeWaToBaseLoginId(raw);
+    if (raw) phoneLookupCandidates.add(raw);
+    if (digits) phoneLookupCandidates.add(digits);
+    if (norm62) {
+      phoneLookupCandidates.add(norm62);
+      if (norm62.startsWith("62")) {
+        phoneLookupCandidates.add(`0${norm62.slice(2)}`);
+      }
+    }
+  });
 
-  const leadsWithRepeatFlag = leads.map((l) => ({
-    ...l,
-    isRepeatOrder: existingPhoneSet.has(l.whatsapp),
-  }));
+  const existingStudents =
+    phoneLookupCandidates.size > 0
+      ? await prisma.user.findMany({
+          where: {
+            phoneNumber: { in: Array.from(phoneLookupCandidates) },
+            role: "STUDENT",
+          },
+          select: {
+            id: true,
+            name: true,
+            loginId: true,
+            phoneNumber: true,
+          },
+          orderBy: { createdAt: "asc" },
+        })
+      : [];
+
+  const existingStudentsByPhone = new Map<
+    string,
+    { id: string; name: string; loginId: string }[]
+  >();
+  for (const st of existingStudents) {
+    const key = normalizeWaToBaseLoginId(st.phoneNumber) || sanitizeDigits(st.phoneNumber);
+    if (!key) continue;
+    const list = existingStudentsByPhone.get(key) || [];
+    list.push({ id: st.id, name: st.name, loginId: st.loginId });
+    existingStudentsByPhone.set(key, list);
+  }
+
+  const leadsWithExistingStudents = leads.map((l) => {
+    const key = normalizeWaToBaseLoginId(l.whatsapp) || sanitizeDigits(l.whatsapp);
+    return {
+      ...l,
+      existingStudents: key ? existingStudentsByPhone.get(key) || [] : [],
+    };
+  });
 
   const totalPages = Math.ceil(totalCount / PAGE_SIZE) || 1;
 
   return (
     <div className="h-full animate-in fade-in duration-500 max-w-7xl mx-auto w-full flex flex-col">
       <CRMTable 
-        initialLeads={leadsWithRepeatFlag} 
+        initialLeads={leadsWithExistingStudents} 
         currentFilter={statusStr || "ALL"} 
         currentPage={page} 
         totalPages={totalPages} 

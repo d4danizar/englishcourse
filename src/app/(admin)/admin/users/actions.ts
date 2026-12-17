@@ -9,6 +9,7 @@ import { calculateEndDate } from "@/lib/offday-utils";
 import { calculateFinalPrice, getMembershipPackageDetails, REFERRAL_DISCOUNT } from "@/lib/utils/pricing";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { generateUniqueLoginId, normalizeWaToBaseLoginId } from "@/lib/login-id";
 
 export async function createUser(formData: FormData) {
   console.log("=== 🚨 ADD USER PAYLOAD RADAR 🚨 ===");
@@ -38,13 +39,23 @@ export async function createUser(formData: FormData) {
     const passwordHash = await bcrypt.hash("kampunginggris123", 10);
 
     const isStudent = role === "STUDENT";
+    const normalizedPhone = phoneNumber
+      ? normalizeWaToBaseLoginId(phoneNumber) || sanitizePhoneNumber(phoneNumber)
+      : null;
+
+    const generatedLoginId = await generateUniqueLoginId(prisma, {
+      role,
+      phoneNumber: normalizedPhone,
+      email,
+    });
 
     try {
       await prisma.user.create({
         data: {
           name,
-          email,
-          phoneNumber: phoneNumber ? sanitizePhoneNumber(phoneNumber) : null,
+          email: email.trim().toLowerCase(),
+          loginId: generatedLoginId,
+          phoneNumber: normalizedPhone,
           role,
           branch,
           secondaryBranch: secondaryBranch ? (secondaryBranch as BranchLocation) : null,
@@ -66,14 +77,14 @@ export async function createUser(formData: FormData) {
           } : {})
         },
       });
-      console.log("✅ USER SUCCESSFULLY CREATED IN DB");
+      console.log("✅ USER SUCCESSFULLY CREATED IN DB (loginId:", generatedLoginId, ")");
     } catch (prismaError: any) {
       console.error("❌❌ PRISMA CREATE FAILED ❌❌");
       console.error(prismaError);
       
       // Checking native constraint to give precise error
       if (prismaError.code === "P2002") {
-        throw new Error("Email already exists in the system.");
+        throw new Error("ID Login atau Kode Referral sudah terdaftar di sistem.");
       }
       
       throw new Error(prismaError.message || "Gagal menyimpan user baru ke database. Cek terminal!");
@@ -82,10 +93,9 @@ export async function createUser(formData: FormData) {
     // Refresh the table UI automatically
     revalidatePath("/admin/users");
     return { success: true };
-    return { success: true };
   } catch (error: any) {
     if (error.code === "P2002") {
-      throw new Error("Email already exists in the system.");
+      throw new Error("ID Login atau Kode Referral sudah terdaftar di sistem.");
     }
     throw new Error(error.message || "Failed to create user.");
   }
@@ -381,10 +391,29 @@ export async function renewStudent(
       });
 
       if (finalAmount > 0 && user) {
-        // 1. Ensure Lead exists for Invoice
-        let lead = await tx.lead.findFirst({
-          where: { whatsapp: user.phoneNumber || "UNKNOWN" }
-        });
+        // 1. Ensure Lead exists for Invoice (normalize WA format to avoid duplicate leads)
+        const normalizedLeadWa =
+          normalizeWaToBaseLoginId(user.phoneNumber) ||
+          sanitizePhoneNumber(user.phoneNumber || "");
+        let lead = normalizedLeadWa
+          ? await tx.lead.findFirst({
+              where: {
+                whatsapp: {
+                  in: Array.from(
+                    new Set(
+                      [
+                        user.phoneNumber || "",
+                        normalizedLeadWa,
+                        normalizedLeadWa.startsWith("62")
+                          ? `0${normalizedLeadWa.slice(2)}`
+                          : "",
+                      ].filter(Boolean)
+                    )
+                  ),
+                },
+              },
+            })
+          : null;
         if (!lead) {
           lead = await tx.lead.findFirst({
             where: { name: user.name }
@@ -394,7 +423,7 @@ export async function renewStudent(
           lead = await tx.lead.create({
             data: {
               name: user.name,
-              whatsapp: user.phoneNumber || "000000",
+              whatsapp: normalizedLeadWa || user.phoneNumber || "000000",
               status: "CLOSED_WON",
               branch: user.branch,
               assigneeId: adminId,
@@ -425,6 +454,7 @@ export async function renewStudent(
           data: {
             invoiceNumber: invoiceNumber,
             leadId: lead.id,
+            userId: user.id,
             programName: `Repeat Order - ${data.programType}`,
             amountDue: amountDue,
             totalAmount: finalAmount,

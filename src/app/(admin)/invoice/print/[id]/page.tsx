@@ -15,11 +15,23 @@ export default async function PrintInvoicePage({ params }: { params: Promise<{ i
     where: { id },
     include: {
       lead: { include: { assignee: true } },
+      user: { select: { name: true, loginId: true, phoneNumber: true } },
       cashflows: { include: { recordedBy: true } }
     }
   });
 
   if (!invoice) return notFound();
+
+  const studentDisplayName =
+    (invoice.studentData as any)?.name ||
+    invoice.user?.name ||
+    invoice.lead?.name ||
+    "Siswa";
+  const studentDisplayPhone =
+    (invoice.studentData as any)?.whatsapp ||
+    invoice.user?.phoneNumber ||
+    invoice.lead?.whatsapp ||
+    "-";
 
   const isDP = invoice.status === "DP_PAID";
   const dpCashflow = invoice.cashflows?.find((c: any) => c.category === "DP");
@@ -160,8 +172,8 @@ export default async function PrintInvoicePage({ params }: { params: Promise<{ i
       <div className="flex gap-12 mb-4">
         <div className="flex-1">
           <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Diterima Dari</h3>
-          <p className="font-bold text-sm text-slate-800 leading-none mb-1">{invoice.lead?.name || "Siswa"}</p>
-          <p className="text-xs text-slate-600 leading-none">{invoice.lead?.whatsapp || "-"}</p>
+          <p className="font-bold text-sm text-slate-800 leading-none mb-1">{studentDisplayName}</p>
+          <p className="text-xs text-slate-600 leading-none">{studentDisplayPhone}</p>
         </div>
         <div className="flex-1">
           <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-1">Tanggal Bayar</h3>
