@@ -52,6 +52,8 @@ export function AdminSidebar({
       ...(["SUPER_ADMIN", "MANAGER", "CS"].includes(role) ? [{ label: "Keuangan", href: "/admin/finance", emoji: "💰" }] : []),
       // Verifikasi Sertifikat
       ...(["SUPER_ADMIN", "MANAGER", "CS", "HEAD_TUTOR"].includes(role) ? [{ label: "Verifikasi Sertifikat", href: "/tutor/certificates", emoji: "🎓", badge: pendingCertCount }] : []),
+      // Bulk Sertifikat — SUPER_ADMIN, MANAGER, CS
+      ...(["SUPER_ADMIN", "MANAGER", "CS"].includes(role) ? [{ label: "Bulk Sertifikat", href: "/admin/bulk-certificates", emoji: "📜" }] : []),
       // CRM — SUPER_ADMIN, CS, MARKETING
       ...(CRM_ROLES.includes(role) ? [
         { label: "Invoice & Pendaftaran", href: "/admin/crm", emoji: "🤝" },

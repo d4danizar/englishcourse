@@ -1,15 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { PDFDocument, rgb } from "pdf-lib";
-import fontkit from "@pdf-lib/fontkit";
-import fs from "fs";
-import path from "path";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import {
-  resolveCertificateRawScores,
-  convertToCertificateScale,
-} from "@/lib/certificate-scores";
+import { resolveCertificateRawScores } from "@/lib/certificate-scores";
+import { generateEvaluationCertificatePdf } from "@/lib/evaluation-certificate-pdf";
 
 const enrollmentUserInclude = {
   attendances: {
@@ -138,120 +132,7 @@ export async function GET(request: NextRequest) {
     });
 
     // =====================================================================
-    // 3. LOAD PDF TEMPLATE & FONTS
-    // =====================================================================
-    const templatePath = path.join(
-      process.cwd(),
-      "public",
-      "templates",
-      "certificate-template.pdf"
-    );
-
-    let pdfDoc: PDFDocument;
-
-    if (fs.existsSync(templatePath)) {
-      const existingPdfBytes = fs.readFileSync(templatePath);
-      pdfDoc = await PDFDocument.load(existingPdfBytes);
-    } else {
-      pdfDoc = await PDFDocument.create();
-      pdfDoc.addPage([595.28, 841.89]);
-    }
-
-    pdfDoc.registerFontkit(fontkit);
-
-    const regularFontPath = path.join(process.cwd(), "public", "fonts", "PlusJakartaSans-Regular.ttf");
-    const boldFontPath = path.join(process.cwd(), "public", "fonts", "PlusJakartaSans-Bold.ttf");
-
-    const regularFontBytes = fs.readFileSync(regularFontPath);
-    const boldFontBytes = fs.readFileSync(boldFontPath);
-
-    const normalFont = await pdfDoc.embedFont(regularFontBytes);
-    const font = await pdfDoc.embedFont(boldFontBytes);
-
-    const page = pdfDoc.getPages()[0];
-    const { width: pageWidth } = page.getSize();
-
-    const drawCenter = (
-      text: string,
-      centerX: number,
-      y: number,
-      size: number,
-      textFont: any,
-      textColor = rgb(0, 0, 0)
-    ) => {
-      const textWidth = textFont.widthOfTextAtSize(text, size);
-      page.drawText(text, { x: centerX - textWidth / 2, y, size, font: textFont, color: textColor });
-    };
-
-    // =====================================================================
-    // 4. DRAW STUDENT INFO — A4 Portrait (595 x 842)
-    // =====================================================================
-
-    // 1. NAMA MURID
-    drawCenter(student.name, pageWidth / 2, 590, 24, font);
-
-    // 2. NOMOR REGISTRASI / SERTIFIKAT
-    page.drawText(certificate.certificateNumber, {
-      x: 268,
-      y: 551,
-      size: 12,
-      font: font,
-      color: rgb(0, 0, 0),
-    });
-
-    // 3. NAMA PROGRAM
-    const rawProgramName = enrollment.programType || "General Program";
-    const displayProgramName =
-      rawProgramName.toLowerCase() === "asrama" ? "English Camp" : rawProgramName;
-
-    drawCenter(displayProgramName, pageWidth / 2, 495, 22, font);
-
-    // =====================================================================
-    // 5. DRAW SCORE TABLE
-    // =====================================================================
-    const colScoreCenterX = 270;
-    const scoreSize = 15;
-
-    const pronConverted = convertToCertificateScale(
-      resolvedScores.pronunciation,
-      rawProgramName
-    );
-    const vocabConverted = convertToCertificateScale(
-      resolvedScores.vocabulary,
-      rawProgramName
-    );
-    const fluencyConverted = convertToCertificateScale(
-      resolvedScores.fluency,
-      rawProgramName
-    );
-    const totalConverted = convertToCertificateScale(
-      resolvedScores.overallRaw,
-      rawProgramName
-    );
-
-    const pronDisplay = pronConverted.display;
-    const vocabDisplay = vocabConverted.display;
-    const fluencyDisplay = fluencyConverted.display;
-    const totalDisplay = resolvedScores.hasAnyScore
-      ? totalConverted.display
-      : "Belum Dinilai";
-
-    drawCenter(pronDisplay, colScoreCenterX, 400, scoreSize, font);
-    drawCenter(vocabDisplay, colScoreCenterX, 362, scoreSize, font);
-    drawCenter(fluencyDisplay, colScoreCenterX, 325, scoreSize, font);
-
-    // Total Score (White text inside dark badge)
-    drawCenter(
-      totalDisplay,
-      colScoreCenterX,
-      287,
-      resolvedScores.hasAnyScore ? scoreSize : 12,
-      font,
-      rgb(1, 1, 1)
-    );
-
-    // =====================================================================
-    // 6. TANGGAL CETAK (ISSUED AT)
+    // 3. RENDER EVALUATION CERTIFICATE VIA SHARED STATELESS ENGINE
     // =====================================================================
     const issueDate = certificate.issuedAt ? new Date(certificate.issuedAt) : new Date();
     const printDate = new Intl.DateTimeFormat("id-ID", {
@@ -260,18 +141,16 @@ export async function GET(request: NextRequest) {
       year: "numeric",
     }).format(issueDate);
 
-    page.drawText(printDate, {
-      x: 286,
-      y: 232.3,
-      size: 12,
-      font,
-      color: rgb(0, 0, 0),
+    const { pdfBytes } = await generateEvaluationCertificatePdf({
+      participantName: student.name,
+      certificateNumber: certificate.certificateNumber,
+      programName: enrollment.programType || "General Program",
+      pronunciationScore: resolvedScores.pronunciation,
+      vocabularyScore: resolvedScores.vocabulary,
+      fluencyScore: resolvedScores.fluency,
+      overallScore: resolvedScores.overallRaw,
+      issueDate: printDate,
     });
-
-    // =====================================================================
-    // 7. SERIALIZE & RETURN BUFFER
-    // =====================================================================
-    const pdfBytes = await pdfDoc.save();
 
     return new NextResponse(Buffer.from(pdfBytes), {
       headers: {

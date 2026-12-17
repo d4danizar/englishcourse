@@ -1,5 +1,9 @@
 /**
- * Phase 2 Idempotent Backfill Script: Populate `User.loginId` for all existing users.
+ * Idempotent Backfill Script: Populate `User.loginId` for all existing users.
+ *
+ * Uses raw SQL (`$queryRaw` / `$executeRaw`) so it runs safely even when the
+ * local Prisma schema already declares `loginId String @unique` (NOT NULL)
+ * while production DB rows still contain `NULL` values (avoids Prisma P2032).
  *
  * Rules:
  *   - Non-STUDENT roles (Staff / Admin / Tutor / CS / etc.):
@@ -11,13 +15,22 @@
  *       If `base` is already taken (e.g. siblings sharing a parent's WA number),
  *       assign `${base}-2`, `${base}-3`, ... deterministically ordered by `createdAt ASC`.
  *   - Idempotent:
- *       Users who already have a non-null `loginId` are preserved and skipped.
- *       Safe to re-run multiple times.
+ *       Users who already have a non-null, non-empty `loginId` are preserved and skipped.
  */
 
 import { PrismaClient } from "@prisma/client";
 
 const prisma = new PrismaClient();
+
+type RawUserRow = {
+  id: string;
+  name: string;
+  email: string | null;
+  role: string;
+  phoneNumber: string | null;
+  loginId: string | null;
+  createdAt: Date;
+};
 
 function sanitizePhoneNumber(phone: string): string {
   if (!phone) return "";
@@ -48,20 +61,20 @@ function allocateUniqueLoginId(base: string, usedSet: Set<string>): string {
 }
 
 async function main() {
-  console.log("=== 🚀 Starting Idempotent User.loginId Backfill ===");
+  console.log("=== 🚀 Starting Raw-SQL Idempotent User.loginId Backfill ===");
 
-  const allUsers = await prisma.user.findMany({
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      role: true,
-      phoneNumber: true,
-      loginId: true,
-      createdAt: true,
-    },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-  });
+  const allUsers = await prisma.$queryRaw<RawUserRow[]>`
+    SELECT
+      "id",
+      "name",
+      "email",
+      "role"::text AS "role",
+      "phoneNumber",
+      "loginId",
+      "createdAt"
+    FROM "User"
+    ORDER BY "createdAt" ASC, "id" ASC
+  `;
 
   console.log(`Total users in database: ${allUsers.length}`);
 
@@ -104,10 +117,11 @@ async function main() {
     const assignedLoginId = allocateUniqueLoginId(baseCandidate, usedLoginIds);
     const wasSuffixed = assignedLoginId !== baseCandidate.toLowerCase();
 
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { loginId: assignedLoginId },
-    });
+    await prisma.$executeRaw`
+      UPDATE "User"
+      SET "loginId" = ${assignedLoginId}
+      WHERE "id" = ${user.id}
+    `;
 
     if (source === "STAFF_EMAIL") updatedStaff++;
     else if (source === "STUDENT_WA") updatedStudentsFromWa++;
@@ -121,11 +135,12 @@ async function main() {
     }
   }
 
-  const remainingNullCount = await prisma.user.count({
-    where: {
-      OR: [{ loginId: null }, { loginId: "" }],
-    },
-  });
+  const countRows = await prisma.$queryRaw<Array<{ count: number }>>`
+    SELECT COUNT(*)::int AS "count"
+    FROM "User"
+    WHERE "loginId" IS NULL OR TRIM("loginId") = ''
+  `;
+  const remainingNullCount = countRows[0]?.count ?? 0;
 
   console.log("\n=== ✅ Backfill Summary ===");
   console.log(`Staff updated (from email):                  ${updatedStaff}`);
@@ -135,7 +150,7 @@ async function main() {
   console.log(`Remaining users with NULL/empty loginId:     ${remainingNullCount}`);
 
   if (remainingNullCount === 0) {
-    console.log("\n🎉 ALL USERS NOW HAVE A UNIQUE loginId! Safe to proceed to Phase 3 (NOT NULL constraint).");
+    console.log("\n🎉 ALL USERS NOW HAVE A UNIQUE loginId! Safe to run `npx prisma db push`.");
   } else {
     console.error("\n⚠️ WARNING: Some users still have NULL/empty loginId. Do NOT enforce NOT NULL yet!");
     process.exitCode = 1;

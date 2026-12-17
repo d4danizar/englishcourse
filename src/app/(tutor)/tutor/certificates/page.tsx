@@ -9,7 +9,7 @@ const ALLOWED_ROLES = ["HEAD_TUTOR", "SUPER_ADMIN", "MANAGER", "CS"];
 
 export default async function CertificateVerificationPage() {
   const session = await getServerSession(authOptions);
-  
+
   if (!session?.user?.id) {
     redirect("/login");
   }
@@ -106,7 +106,7 @@ export default async function CertificateVerificationPage() {
         <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">🎓 Verifikasi Sertifikat</h1>
         <p className="text-slate-500 mt-1">Review tugas akhir siswa dan setujui penerbitan sertifikat.</p>
       </div>
-      
+
       <CertificatesClient pendingCertificates={pendingCertificates as any} />
     </div>
   );
