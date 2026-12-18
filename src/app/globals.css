@@ -1,1 +1,27 @@
 @import "tailwindcss";
+
+/* Sleek dark scrollbar for sidebar navigation (WebKit: Chrome, Edge, Safari) */
+.sidebar-scrollbar::-webkit-scrollbar {
+  width: 6px;
+}
+
+.sidebar-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sidebar-scrollbar::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.25);
+  border-radius: 9999px;
+}
+
+.sidebar-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(148, 163, 184, 0.45);
+}
+
+/* Firefox-only fallback so Chromium/Edge does not ignore ::-webkit-scrollbar */
+@supports not selector(::-webkit-scrollbar) {
+  .sidebar-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
+  }
+}

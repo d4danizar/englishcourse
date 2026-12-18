@@ -50,10 +50,6 @@ export function AdminSidebar({
       ...(role === "SUPER_ADMIN" ? [{ label: "Dashboard Bisnis", href: "/admin/dashboard", emoji: "📊" }] : []),
       // Keuangan — SUPER_ADMIN, MANAGER, CS
       ...(["SUPER_ADMIN", "MANAGER", "CS"].includes(role) ? [{ label: "Keuangan", href: "/admin/finance", emoji: "💰" }] : []),
-      // Verifikasi Sertifikat
-      ...(["SUPER_ADMIN", "MANAGER", "CS", "HEAD_TUTOR"].includes(role) ? [{ label: "Verifikasi Sertifikat", href: "/tutor/certificates", emoji: "🎓", badge: pendingCertCount }] : []),
-      // Bulk Sertifikat — SUPER_ADMIN, MANAGER, CS
-      ...(["SUPER_ADMIN", "MANAGER", "CS"].includes(role) ? [{ label: "Bulk Sertifikat", href: "/admin/bulk-certificates", emoji: "📜" }] : []),
       // CRM — SUPER_ADMIN, CS, MARKETING
       ...(CRM_ROLES.includes(role) ? [
         { label: "Invoice & Pendaftaran", href: "/admin/crm", emoji: "🤝" },
@@ -62,6 +58,10 @@ export function AdminSidebar({
       ] : []),
       // Bonus & Performa CS — SUPER_ADMIN only
       ...(role === "SUPER_ADMIN" ? [{ label: "Bonus & Performa CS", href: "/admin/cs-performance", emoji: "🏆" }] : []),
+      // Verifikasi Sertifikat
+      ...(["SUPER_ADMIN", "MANAGER", "CS", "HEAD_TUTOR"].includes(role) ? [{ label: "Verifikasi Sertifikat", href: "/tutor/certificates", emoji: "🎓", badge: pendingCertCount }] : []),
+      // Bulk Sertifikat — SUPER_ADMIN, MANAGER, CS
+      ...(["SUPER_ADMIN", "MANAGER"].includes(role) ? [{ label: "Bulk Sertifikat", href: "/admin/bulk-certificates", emoji: "📜" }] : []),
       // KPI & WIG — SUPER_ADMIN, MANAGER, CS, MARKETING, CREATOR
       ...(KPI_ROLES.includes(role) ? [{ label: "KPI & WIG", href: "/admin/kpi", emoji: "🎯" }] : []),
       // Standard items for everyone in admin panel
@@ -100,7 +100,7 @@ export function AdminSidebar({
 
       {/* Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-[260px] min-w-[260px] bg-slate-900 text-white flex flex-col h-screen transform transition-transform duration-300 ease-in-out md:sticky md:top-0 md:h-screen md:overflow-y-auto md:translate-x-0 ${isOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"
+        className={`fixed inset-y-0 left-0 z-50 w-[260px] min-w-[260px] bg-slate-900 text-white flex flex-col h-screen transform transition-transform duration-300 ease-in-out md:sticky md:top-0 md:h-screen md:overflow-y-auto sidebar-scrollbar md:translate-x-0 ${isOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"
           }`}
       >
         {/* Brand */}
@@ -132,7 +132,7 @@ export function AdminSidebar({
         </div>
 
         {/* Navigation — scrollable */}
-        <nav className="flex-1 overflow-y-auto px-3 py-3 flex flex-col gap-1 bg-slate-900">
+        <nav className="flex-1 min-h-0 overflow-y-auto sidebar-scrollbar px-3 py-3 flex flex-col gap-1 bg-slate-900">
           {visibleNavItems.map((item) => {
             const hasBadge = item.badge && item.badge > 0;
             return (
